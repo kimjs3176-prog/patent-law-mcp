@@ -73,7 +73,7 @@ def network_guard(data: Dict[str, Any]) -> None:
         raise Skip(f"일시적 접속 제한/네트워크: {attempts[:80]}")
 
 
-async def run_steps(session: ClientSession, offline: bool) -> List[Result]:
+async def run_steps(session: ClientSession, offline: bool, remote: bool = False) -> List[Result]:
     results: List[Result] = []
 
     async def step(scenario: str, name: str, tool: str, args: Dict[str, Any],
@@ -198,8 +198,16 @@ async def run_steps(session: ClientSession, offline: bool) -> List[Result]:
     await step(s, "특허 검색 (키 없음 → Google)", "search_patents", {"query": "떡"},
                lambda e, d: ok(not e and ((d["found"] and d["source"].startswith("Google Patents") and d["results"][0]["publication_number"].startswith("KR"))
                                           or (not d["found"] and "x-api-key" in d.get("how_to", ""))), str(d)[:160]), network=True)
-    await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
-               lambda e, d: ok(not e and d["found"] is False and "LAW_OC" in d["error"], str(d)[:120]))
+    if remote:  # 배포 서버에는 LAW_OC가 있을 수 있다: 있으면 원문과 OC 없는 공개 링크, 없으면 안내
+        await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
+                   lambda e, d: ok(not e and ((d["found"] and "전용실시권" in d["text"] and "OC=" not in json.dumps(d))
+                                              or (not d["found"] and "LAW_OC" in d.get("error", ""))), str(d)[:160]), network=True)
+    else:
+        await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
+                   lambda e, d: ok(not e and d["found"] is False and "LAW_OC" in d["error"], str(d)[:120]))
+    await step(s, "법령 검색", "search_laws", {"query": "직무발명", "kind": "law"},
+               lambda e, d: ok(not e and ((d["found"] and d["results"] and all("OC=" not in r["link"] for r in d["results"]))
+                                          or (not d["found"] and "LAW_OC" in d.get("error", ""))), str(d)[:160]), network=remote)
     await step(s, "출원번호 조회 (키 없음)", "fetch_patent_smart", {"patent_identifier": "10-2010-0062402"},
                lambda e, d: ok(not e and d["found"] is False and any("publication" in n for n in d["next_steps"]), str(d)[:120]))
 
@@ -318,15 +326,31 @@ async def http_session() -> List[Result]:
     return results
 
 
+async def remote_session(url: str) -> List[Result]:
+    """배포된 서버(예: https://patent-law-mcp.vercel.app/mcp)에 같은 시나리오를 실행한다."""
+    async with streamablehttp_client(url) as (read, write, _):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            return await run_steps(session, offline=False, remote=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--offline", action="store_true")
+    ap.add_argument("--url", help="배포 서버 MCP 주소에 시나리오 실행 (로컬 HTTP 배포 시나리오는 건너뜀)")
     args = ap.parse_args()
+    if args.url:
+        results = asyncio.run(remote_session(args.url))
+        return _report(results)
     results = asyncio.run(stdio_session(args.offline))
     try:
         results += asyncio.run(http_session())
     except Exception as e:
         results.append(("13. HTTP 배포", "HTTP 시나리오 실행", "FAIL", type(e).__name__))
+    return _report(results)
+
+
+def _report(results: List[Result]) -> int:
     width = max(len(r[1]) for r in results)
     for scenario, name, status, note in results:
         print(f"{status:4}  {scenario:<14} {name:<{width}}  {note}")
