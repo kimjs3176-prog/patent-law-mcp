@@ -113,3 +113,14 @@ def test_kipris_other_application_is_discarded(fake_http, monkeypatch):
     assert r["found"] is False
 
 
+
+
+def test_kipris_quota_error_is_reported_as_key_error(fake_http, monkeypatch):
+    monkeypatch.setenv("KIPRIS_API_KEY", "secret-value")
+    fake_http.routes["kipris.or.kr"] = (200, b"<response><header><successYN>N</successYN><resultCode>22</resultCode>"
+                                              b"<resultMsg>LIMITED NUMBER OF SERVICE REQUESTS EXCEEDS ERROR.</resultMsg>"
+                                              b"</header><body/></response>")
+    r = fetch_patent_smart("10-2008-0119257")
+    assert r["found"] is False
+    assert "인증키·호출 한도 오류" in r["attempts"][0]["result"] and "x-api-key" in r["attempts"][0]["result"]
+    assert "secret-value" not in str(r)
