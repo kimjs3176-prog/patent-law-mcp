@@ -1,0 +1,58 @@
+name: Production scenario check
+
+# 운영 서버(커넥터 주소)에 실사용 시나리오(도구 26개)를 주 1회 실행합니다.
+# 실패한 시나리오가 있으면 prod-check 이슈를 열거나 갱신합니다. 일시적 접속 제한(503 등)은 SKIP으로 실패가 아닙니다.
+on:
+  schedule:
+    - cron: "17 21 * * 0"   # 매주 월요일 06:17 KST (법령 원문 점검 뒤)
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "점검할 MCP 주소"
+        required: false
+        default: "https://patent-law-mcp.vercel.app/mcp"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      MCP_URL: ${{ inputs.url || 'https://patent-law-mcp.vercel.app/mcp' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked
+      - id: check
+        run: |
+          set +e
+          uv run python scripts/scenario_check.py --url "$MCP_URL" > scenario.txt 2>&1
+          code=$?
+          cat scenario.txt
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Open or update prod-check issue
+        if: steps.check.outputs.code != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "운영 서버 \`$MCP_URL\` 시나리오 점검에서 실패한 항목이 있습니다 ($(date -u +%F))."
+            echo
+            echo '```'
+            grep -E '^(FAIL|SKIP)|합계' scenario.txt || tail -n 40 scenario.txt
+            echo '```'
+            echo
+            echo "재현: \`uv run python scripts/scenario_check.py --url $MCP_URL\`"
+          } > prod_check.md
+          gh label create prod-check --color B60205 --description "운영 서버 시나리오 점검 실패" --force
+          num=$(gh issue list --label prod-check --state open --json number --jq '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue edit "$num" --body-file prod_check.md
+          else
+            gh issue create --title "운영 서버 시나리오 점검 실패" --label prod-check --body-file prod_check.md
+          fi
+          exit 1

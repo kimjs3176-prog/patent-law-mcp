@@ -19,7 +19,16 @@ from pydantic import Field
 
 from patent_law_mcp import cache, net
 from patent_law_mcp.config import settings
-from patent_law_mcp.tools.kipris_connector import _digits, _format_app, _format_reg, _text
+from patent_law_mcp.tools.kipris_connector import (
+    KEY_ERROR_HELP,
+    KiprisKeyError,
+    _digits,
+    _format_app,
+    _format_reg,
+    _text,
+    kipris_api_check,
+    mask_key,
+)
 
 KIPRIS_SEARCH_BASE = "https://plus.kipris.or.kr/kipo-api/kipi/patUtiModInfoSearchSevice"
 GOOGLE_QUERY_URL = "https://patents.google.com/xhr/query"
@@ -43,6 +52,7 @@ _FIELDS = {
 
 def _parse_items(raw: bytes) -> Dict[str, Any]:
     root = ET.fromstring(raw)
+    kipris_api_check(root)  # 인증키·한도 오류는 KiprisKeyError (patent-video-skill api_check)
     if _text(root, ".//successYN") == "N" or root.find(".//items") is None and root.find(".//item") is None:
         msg = _text(root, ".//resultMsg") or "검색 결과 형식을 해석하지 못했습니다."
         raise LookupError(f"{msg} (resultCode {_text(root, './/resultCode') or '?'})")
@@ -241,8 +251,10 @@ def search_patents(
         kipris_error = f"KIPRIS 접속 실패 ({type(e).__name__})"
     except ET.ParseError:
         kipris_error = "KIPRIS 응답을 XML로 해석하지 못했습니다."
+    except KiprisKeyError as e:
+        kipris_error = f"KIPRIS 인증키·호출 한도 오류: {mask_key(str(e), key)} ({KEY_ERROR_HELP})"
     except LookupError as e:
-        kipris_error = f"KIPRIS: {e}"
+        kipris_error = f"KIPRIS: {mask_key(str(e), key)}"
     if kipris_error:
         # 인증키 한도 초과·키 오류·장애 때도 검색이 끊기지 않도록 Google Patents로 대신한다
         fallback = search_google_patents(query, applicant, year, page, page_size, refresh)

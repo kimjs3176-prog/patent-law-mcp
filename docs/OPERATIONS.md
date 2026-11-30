@@ -184,3 +184,5 @@ python3 scripts/sync_upstream.py --check
 ```bash
 uv run python scripts/scenario_check.py --url https://patent-law-mcp.vercel.app/mcp
 ```
+
+`.github/workflows/prod-check.yml`이 매주 월요일 06:17(KST)에 운영 서버에 이 점검을 돌리고, 실패한 항목이 있으면 `prod-check` 라벨 이슈를 열거나 갱신합니다 (Actions 탭에서 수동 실행 가능).

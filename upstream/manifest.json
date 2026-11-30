@@ -5,8 +5,8 @@
       "name": "patent-summary-wizard",
       "repo": "kimjs3176-prog/patent-summary-wizard",
       "branch": "main",
-      "synced_commit": "cbe39b54dd31d0f915e116ebef27e953123477cf",
-      "synced_at": "2026-11-08",
+      "synced_commit": "69976f175dae6bfa4d3972ae552d83ed6d9fbef7",
+      "synced_at": "2026-11-30",
       "files": [
         {
           "path": "supabase/functions/summarize-patent/summaryGrounding.ts",
@@ -22,7 +22,7 @@
           "ported_to": [
             "tests/test_upstream_parity.py"
           ],
-          "sha256": "449a4d0abbee4e598b79389041262c5ba2423b2e24dcac081a593ce06b3da0b0"
+          "sha256": "b502e10c188df348b860f4f65ddb0544af7cc7bc56d0075de30630b00d85da60"
         },
         {
           "path": "supabase/functions/analyze-commercialization/trlConsistency.ts",
@@ -135,8 +135,8 @@
       "name": "patent-video-skill",
       "repo": "kimjs3176-prog/patent-video-skill",
       "branch": "main",
-      "synced_commit": "29b2b41c5274c45279085ebcdc2a281bba206a75",
-      "synced_at": "2026-11-08",
+      "synced_commit": "646949d85255a7b6fb5233363075c347476949f6",
+      "synced_at": "2026-11-30",
       "files": [
         {
           "path": "scripts/kipris.py",
@@ -145,7 +145,7 @@
             "src/patent_law_mcp/upstream/gazette_holders.py",
             "src/patent_law_mcp/tools/kipris_connector.py"
           ],
-          "sha256": "a9412731ca5df96ad0ff96452190d4c75da11d5e245c0553b6a170c29acbb5ed"
+          "sha256": "bf587607a8b6531c4e5b25fb54197092d32f2d49de7197eff46808f174bda29d"
         }
       ],
       "watch": [
