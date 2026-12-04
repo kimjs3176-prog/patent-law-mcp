@@ -4,7 +4,7 @@
   uv run python scripts/scenario_check.py            # stdio + HTTP 시나리오 전체
   uv run python scripts/scenario_check.py --offline  # 네트워크가 필요한 시나리오 제외
 
-네트워크 시나리오는 Google Patents(공개 웹)를 실제로 조회합니다. 일시적 접속 제한(503)이면 SKIP으로 표시합니다.
+네트워크 시나리오는 Google Patents·국가법령정보센터(공개 웹)를 실제로 조회합니다. 일시적 접속 제한(429·503)이나 연결 끊김이면 SKIP으로 표시합니다.
 """
 
 import argparse
@@ -71,6 +71,8 @@ def network_guard(data: Dict[str, Any]) -> None:
     attempts = " ".join(a.get("result", "") for a in data.get("attempts", [])) if isinstance(data, dict) else ""
     if not data.get("found") and ("503" in attempts or "429" in attempts or "접속 실패" in attempts):
         raise Skip(f"일시적 접속 제한/네트워크: {attempts[:80]}")
+    if data.get("network_error_only"):  # check_legal_source_updates: 원문 접속이 모두 일시적 오류로 실패
+        raise Skip(f"일시적 접속 제한/네트워크: 국가법령정보센터 {data['errors'][0]['error'][:60]}")
 
 
 async def run_steps(session: ClientSession, offline: bool, remote: bool = False) -> List[Result]:

@@ -13,11 +13,13 @@ import difflib
 import hashlib
 import json
 import re
+import time
 import urllib.parse
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import httpx
 import yaml
 from bs4 import BeautifulSoup
 
@@ -37,16 +39,36 @@ class LawSourceError(RuntimeError):
 
 
 # ---------------------------------------------------------------- 원문 수집
+RETRY_DELAYS = (1.0, 3.0)  # 일시적 오류 시 재시도 간격(초) — 시도는 최대 len+1회
+_TRANSIENT_STATUS = {429, 500, 502, 503, 504}
+
+
+def _is_transient(exc: Exception) -> bool:
+    """연결 끊김·시간 초과·일시적 응답 오류(429·5xx)만 재시도 대상으로 봅니다."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in _TRANSIENT_STATUS
+    return isinstance(exc, httpx.TransportError)
+
+
+def _with_retry(fn: Callable[[], httpx.Response], sleep: Callable[[float], None] = time.sleep) -> str:
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            r = fn()
+            r.raise_for_status()
+            return r.text
+        except Exception as e:  # noqa: BLE001
+            if delay is None or not _is_transient(e):
+                raise
+            sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def _get(url: str) -> str:
-    r = net.http_get(url, timeout=40, follow_redirects=True)
-    r.raise_for_status()
-    return r.text
+    return _with_retry(lambda: net.http_get(url, timeout=40, follow_redirects=True))
 
 
 def _post(url: str, data: Dict[str, str]) -> str:
-    r = net.http_post(url, data=data, timeout=60)
-    r.raise_for_status()
-    return r.text
+    return _with_retry(lambda: net.http_post(url, data=data, timeout=60))
 
 
 def _page_url(source: Dict[str, Any]) -> str:
@@ -187,17 +209,27 @@ def check_sources(
         try:
             version, articles = fetch(s)
         except Exception as e:  # noqa: BLE001 — 법령 하나 실패가 전체 점검을 막지 않도록
-            errors.append({"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:300]})
+            errors.append({"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:300],
+                           "transient": _is_transient(e)})
             continue
         results.append(compare_source(s, baseline["sources"].get(s["id"]), version, articles))
     changed = [r for r in results if r["status"] != "변경 없음"]
+    network_only = bool(errors) and all(e["transient"] for e in errors)
+    if network_only and not results:
+        summary = "확인 불가 — 원문 접속 실패"
+    elif errors:
+        summary = "점검 오류 있음"
+    else:
+        summary = "변경 있음 — 원문 검토 필요" if changed else "변경 없음"
     return {
         "checked_on": date.today().isoformat(),
         "baseline_verified_on": baseline.get("verified_on"),
-        "summary": "점검 오류 있음" if errors else ("변경 있음 — 원문 검토 필요" if changed else "변경 없음"),
+        "summary": summary,
         "changed": changed,
         "unchanged": [r["name"] for r in results if r["status"] == "변경 없음"],
+        "unchecked": [e["name"] for e in errors],
         "errors": errors,
+        "network_error_only": network_only,
     }
 
 
@@ -288,7 +320,9 @@ def check_legal_source_updates(refresh: bool = False) -> Dict[str, Any]:
                 f["diff"] = f["diff"][:12]
     result["how_to_use"] = (
         "summary가 '변경 없음'이면 도구 결과의 기준값을 그대로 써도 됩니다. '변경 있음'이면 해당 법령의 changed 항목과 "
-        "링크된 원문을 먼저 확인하고, 영향 받는 값이 들어간 답변에는 그 사실을 함께 알리십시오."
+        "링크된 원문을 먼저 확인하고, 영향 받는 값이 들어간 답변에는 그 사실을 함께 알리십시오. "
+        "unchecked에 있는 법령은 원문을 받지 못해 개정 여부가 '미확인'입니다 — '변경 없음'으로 전하지 말고, "
+        "network_error_only가 true면 잠시 후 refresh=True로 다시 확인하십시오."
     )
     if not result["errors"]:
         cache.put("legal_sources", key, result)

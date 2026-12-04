@@ -2,6 +2,7 @@
 
 import json
 
+import httpx
 import pytest
 
 from patent_law_mcp import legal_sources as ls
@@ -111,3 +112,61 @@ def test_partial_update_keeps_global_date_at_oldest(setup, monkeypatch):
     ls.update_baseline(ids=["notice"], fetch=lambda s: ({"seq": "9", "effective_date": ""}, {"제9조": ART9, "제10조": ART10}), path=setup)
     after = json.loads(setup.read_text(encoding="utf-8"))
     assert after["verified_on"] == "2020-01-01" and after["sources"]["notice"]["verified_on"] != "2020-01-01"
+
+
+def _resp(status, text="ok"):
+    return httpx.Response(status, text=text, request=httpx.Request("GET", "https://www.law.go.kr/"))
+
+
+def test_transient_errors_are_retried():
+    calls, slept = [], []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectError("Connection reset by peer")
+        if len(calls) == 2:
+            return _resp(503)
+        return _resp(200, "본문")
+
+    assert ls._with_retry(flaky, sleep=slept.append) == "본문"
+    assert len(calls) == 3 and slept == list(ls.RETRY_DELAYS)
+
+
+def test_non_transient_errors_are_not_retried():
+    calls = []
+
+    def not_found():
+        calls.append(1)
+        return _resp(404)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        ls._with_retry(not_found, sleep=lambda _: None)
+    assert len(calls) == 1
+
+
+def test_retry_gives_up_after_limit():
+    calls = []
+
+    def down():
+        calls.append(1)
+        raise httpx.ConnectError("reset")
+
+    with pytest.raises(httpx.ConnectError):
+        ls._with_retry(down, sleep=lambda _: None)
+    assert len(calls) == len(ls.RETRY_DELAYS) + 1
+
+
+def test_network_failure_is_reported_as_unchecked(setup):
+    def reset(s):
+        raise httpx.ConnectError("Connection reset by peer")
+    r = ls.check_sources(fetch=reset)
+    assert r["summary"] == "확인 불가 — 원문 접속 실패" and r["network_error_only"]
+    assert r["unchanged"] == [] and len(r["unchecked"]) == len(r["errors"]) > 0
+
+
+def test_structure_error_is_not_network_only(setup):
+    def boom(s):
+        raise ls.LawSourceError("화면 구조 변경")
+    r = ls.check_sources(fetch=boom)
+    assert not r["network_error_only"] and r["unchecked"]
