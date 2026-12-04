@@ -12,7 +12,7 @@ import argparse
 import json
 import sys
 
-from patent_law_mcp.legal_sources import LawSourceError, check_sources, render_report, update_baseline
+from patent_law_mcp.legal_sources import LawSourceError, check_sources, render_report, update_baseline, upcoming_from_law_mcp
 
 
 def main() -> int:
@@ -34,7 +34,7 @@ def main() -> int:
         print(f"기준선 갱신 ({r['verified_on']}): {', '.join(r['updated'])}")
         return 0
 
-    result = check_sources(args.only)
+    result = check_sources(args.only, upcoming=upcoming_from_law_mcp)
     report = render_report(result)
     if args.report:
         with open(args.report, "w", encoding="utf-8") as f:

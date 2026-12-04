@@ -70,8 +70,77 @@ def test_article_code(given, code):
     assert article_code(given) == code
 
 
-def test_law_requires_oc():
-    assert "LAW_OC" in get_law_article("특허법", "100")["error"]
+MCP_ARTICLE = {
+    "법령명": "특허법", "법령_시행일자": "20251111", "조문": "제100조", "제목": "전용실시권", "본문": "제100조(전용실시권)",
+    "항": [{"항번호": "①", "내용": "① 특허권자는 그 특허권에 대하여 타인에게 전용실시권을 설정할 수 있다."},
+          {"항번호": "③", "내용": "③ 전용실시권자는 다음 각 호의 경우를 제외하고는",
+           "호": [{"호번호": "1.", "내용": "1. 전용실시권을 실시하는 사업과 같이 이전하는 경우"}]}],
+    "시행일자": "20251111", "참고자료": "[전문개정 2014.6.11]", "출처": "https://www.law.go.kr/법령/특허법/제100조",
+}
+
+
+def test_law_article_without_oc_uses_law_mcp(monkeypatch):
+    from patent_law_mcp import law_mcp
+    seen = []
+    monkeypatch.setattr(law_mcp, "call", lambda tool, args: seen.append((tool, args)) or MCP_ARTICLE)
+    r = get_law_article("특허법", "제100조")
+    assert seen == [("get_article", {"law_name": "특허법", "no": 100})]
+    assert r["found"] and r["source"] == law_mcp.SOURCE_NAME and r["article_title"] == "전용실시권"
+    assert r["text"].startswith("제100조(전용실시권)\n① 특허권자는") and "\n  1. 전용실시권을" in r["text"]
+    assert r["deleted"] is False and r["link"].endswith("/제100조")
+
+
+def test_law_article_via_mcp_branch_and_name_mismatch(monkeypatch):
+    from patent_law_mcp import law_mcp
+    seen = []
+    monkeypatch.setattr(law_mcp, "call", lambda tool, args: seen.append(args) or {**MCP_ARTICLE, "법령명": "특허법 시행령"})
+    r = get_law_article("특허법", "15의2")
+    assert seen[0] == {"law_name": "특허법", "no": 15, "branch": "2"}
+    assert r["found"] is False and "특허법 시행령" in r["error"]
+
+
+def test_law_article_via_mcp_deleted_and_error(monkeypatch):
+    from patent_law_mcp import law_mcp
+    monkeypatch.setattr(law_mcp, "call", lambda tool, args: {**MCP_ARTICLE, "본문": "제99조 삭제 <2014.6.11>", "항": []})
+    assert get_law_article("특허법", "99")["deleted"] is True
+
+    def down(tool, args):
+        raise law_mcp.LawMcpError("법제처 국가법령정보 MCP 접속 실패 (ConnectError)")
+    monkeypatch.setattr(law_mcp, "call", down)
+    r = get_law_article("특허법", "100")
+    assert r["found"] is False and "접속 실패" in r["error"]
+
+
+def test_search_laws_without_oc(monkeypatch):
+    from patent_law_mcp import law_mcp
+    rows = [{"MST": "283819", "법령명": "특허료 등의 징수규칙", "시행일자": "20260227", "법령구분": "총리령", "소관부처": "지식재산처"},
+            {"MST": "279827", "법령명": "특허법", "시행일자": "20251111", "법령구분": "법률", "소관부처": "지식재산처"}]
+    monkeypatch.setattr(law_mcp, "call", lambda tool, args: {"결과": rows})
+    r = search_laws("특허법")
+    assert r["found"] and r["results"][0]["name"] == "특허법" and r["results"][0]["link"].endswith("lsiSeq=279827")
+    assert "LAW_OC" in search_laws("운영요령", kind="admrul")["error"]
+
+
+def test_law_mcp_call_parses_envelope(monkeypatch):
+    import json as _json
+    import httpx as _httpx
+    from patent_law_mcp import law_mcp, net
+    sent = []
+
+    def post(url, **kw):
+        sent.append(_json.loads(kw["content"]))
+        body = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": _json.dumps({"법령명": "특허법"})}]}}
+        return _httpx.Response(200, json=body, request=_httpx.Request("POST", url))
+    monkeypatch.setattr(net, "http_post", post)
+    assert law_mcp.call("get_article", {"law_name": "특허법", "no": 1}) == {"법령명": "특허법"}
+    assert sent[0]["method"] == "tools/call" and sent[0]["params"]["name"] == "get_article"
+
+    def tool_error(url, **kw):
+        body = {"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [{"type": "text", "text": "no 필요"}]}}
+        return _httpx.Response(200, json=body, request=_httpx.Request("POST", url))
+    monkeypatch.setattr(net, "http_post", tool_error)
+    with pytest.raises(law_mcp.LawMcpError, match="no 필요"):
+        law_mcp.call("get_article", {})
 
 
 def test_get_law_article_picks_exact_law_and_formats(fake_http, monkeypatch):

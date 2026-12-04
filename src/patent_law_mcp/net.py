@@ -1,7 +1,8 @@
 """외부 HTTP 호출 단일 지점 (테스트에서 교체)."""
 
 import logging
-from typing import Any
+import time
+from typing import Any, Callable
 
 import httpx
 
@@ -21,3 +22,28 @@ def http_get(url: str, **kwargs: Any) -> httpx.Response:
 def http_post(url: str, **kwargs: Any) -> httpx.Response:
     headers = {"User-Agent": USER_AGENT, **(kwargs.pop("headers", None) or {})}
     return httpx.post(url, headers=headers, **kwargs)
+
+
+RETRY_DELAYS = (1.0, 3.0)  # 일시적 오류 시 재시도 간격(초) — 시도는 최대 len+1회
+TRANSIENT_STATUS = {429, 500, 502, 503, 504}
+
+
+def is_transient(exc: BaseException) -> bool:
+    """연결 끊김·시간 초과·일시적 응답 오류(429·5xx)만 재시도 대상으로 봅니다."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in TRANSIENT_STATUS
+    return isinstance(exc, httpx.TransportError)
+
+
+def request_with_retry(fn: Callable[[], httpx.Response], sleep: Callable[[float], None] = time.sleep) -> str:
+    """fn()을 호출해 본문을 돌려주되, 일시적 오류면 RETRY_DELAYS 간격으로 다시 시도합니다."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            r = fn()
+            r.raise_for_status()
+            return r.text
+        except Exception as e:  # noqa: BLE001
+            if delay is None or not is_transient(e):
+                raise
+            sleep(delay)
+    raise AssertionError("unreachable")

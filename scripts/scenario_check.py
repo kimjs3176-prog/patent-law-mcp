@@ -71,6 +71,8 @@ def network_guard(data: Dict[str, Any]) -> None:
     attempts = " ".join(a.get("result", "") for a in data.get("attempts", [])) if isinstance(data, dict) else ""
     if not data.get("found") and ("503" in attempts or "429" in attempts or "접속 실패" in attempts):
         raise Skip(f"일시적 접속 제한/네트워크: {attempts[:80]}")
+    if data.get("found") is False and "접속 실패" in str(data.get("error", "")):
+        raise Skip(f"일시적 접속 제한/네트워크: {data['error'][:80]}")
     if data.get("network_error_only"):  # check_legal_source_updates: 원문 접속이 모두 일시적 오류로 실패
         raise Skip(f"일시적 접속 제한/네트워크: 국가법령정보센터 {data['errors'][0]['error'][:60]}")
 
@@ -200,16 +202,13 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
     await step(s, "특허 검색 (키 없음 → Google)", "search_patents", {"query": "떡"},
                lambda e, d: ok(not e and ((d["found"] and d["source"].startswith("Google Patents") and d["results"][0]["publication_number"].startswith("KR"))
                                           or (not d["found"] and "x-api-key" in d.get("how_to", ""))), str(d)[:160]), network=True)
-    if remote:  # 배포 서버에는 LAW_OC가 있을 수 있다: 있으면 원문과 OC 없는 공개 링크, 없으면 안내
-        await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
-                   lambda e, d: ok(not e and ((d["found"] and "전용실시권" in d["text"] and "OC=" not in json.dumps(d))
-                                              or (not d["found"] and "LAW_OC" in d.get("error", ""))), str(d)[:160]), network=True)
-    else:
-        await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
-                   lambda e, d: ok(not e and d["found"] is False and "LAW_OC" in d["error"], str(d)[:120]))
+    # 키가 없으면 법제처 국가법령정보 MCP를 경유한다 (배포 서버에 LAW_OC가 있으면 Open API) — 어느 쪽이든 링크에 OC가 없어야 한다
+    await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
+               lambda e, d: ok(not e and d["found"] and "전용실시권" in d["text"] and "OC=" not in json.dumps(d), str(d)[:160]),
+               network=True)
     await step(s, "법령 검색", "search_laws", {"query": "직무발명", "kind": "law"},
-               lambda e, d: ok(not e and ((d["found"] and d["results"] and all("OC=" not in r["link"] for r in d["results"]))
-                                          or (not d["found"] and "LAW_OC" in d.get("error", ""))), str(d)[:160]), network=remote)
+               lambda e, d: ok(not e and d["found"] and d["results"] and all("OC=" not in r["link"] for r in d["results"]), str(d)[:160]),
+               network=True)
     await step(s, "출원번호 조회 (키 없음)", "fetch_patent_smart", {"patent_identifier": "10-2010-0062402"},
                lambda e, d: ok(not e and d["found"] is False and any("publication" in n for n in d["next_steps"]), str(d)[:120]))
 
@@ -263,7 +262,8 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
                lambda e, d: ok(not e and d["patents"][0]["patent_id"] == "A" and d["patents"][0]["category"] == "추가납부기간", str(d)[:160]))
 
     await step(s, "근거 법령 개정 여부 (실데이터)", "check_legal_source_updates", {"refresh": True},
-               lambda e, d: ok(not e and not d["errors"] and d["baseline_verified_on"] and d["summary"] in ("변경 없음", "변경 있음 — 원문 검토 필요"),
+               lambda e, d: ok(not e and not d["errors"] and d["baseline_verified_on"] and d["summary"] in ("변경 없음", "변경 있음 — 원문 검토 필요")
+                               and isinstance(d.get("upcoming_changes"), list),
                                str(d)[:200]), network=True)
 
     # 12. 근거 부족·불완전 입력에서 답변이 과도하게 단정되지 않는지 확인

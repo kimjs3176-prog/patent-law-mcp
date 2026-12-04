@@ -59,7 +59,10 @@ mcp = FastMCP(
         "프로파일은 profile 인자나 PATENT_LAW_MCP_PROFILE로 보조 지원합니다. "
         "도구가 found=False·warnings·'미확인'을 반환하면 그 사실을 그대로 전달하고, 특허번호·출원인·수치를 추측해 채우지 마십시오. "
         "법령·고시 기준값은 policies/kipo_notice_rules.yaml에 있으며, verification_notes에 원문 확인이 필요한 항목이 표시됩니다. "
-        "결과의 legal_audit_basis.source_text_verified_on은 원문 대조일이며, 그 이후 개정 여부는 check_legal_source_updates로 확인합니다."
+        "결과의 legal_audit_basis.source_text_verified_on은 원문 대조일이며, 그 이후 개정 여부는 check_legal_source_updates로 확인합니다. "
+        "일반 법령 질문(조문 원문, 과거 시점 조문, 개정 전후 비교, 시행령·시행규칙 3단 비교, 판례, 인용 조문 검증)은 "
+        "법제처 국가법령정보 MCP(https://www.law.go.kr/lawmcp)를 함께 연결해 쓰는 것을 권장합니다. 이 서버의 get_law_article·search_laws도 "
+        "인증키가 없으면 그 MCP를 경유합니다."
     ),
 )
 
@@ -226,13 +229,13 @@ register(
 register(
     search_laws,
     "search_laws",
-    "국가법령정보센터에서 법령(법률·시행령·시행규칙) 또는 행정규칙(고시 등) 검색 (LAW_OC 필요)",
+    "법령(법률·시행령·시행규칙) 이름 검색 — 인증키 없이 법제처 국가법령정보 MCP 경유. 행정규칙(고시 등, kind='admrul')은 LAW_OC 필요",
     NETWORK,
 )
 register(
     get_law_article,
     "get_law_article",
-    "법령명과 조문 번호로 현행 조문 원문(항·호·목)과 시행일 조회 (예: 특허법 제100조, LAW_OC 필요)",
+    "정식 법령명과 조문 번호로 현행 조문 원문(항·호·목)과 시행일 조회 (예: 특허법 제100조). 인증키 없이 법제처 국가법령정보 MCP 경유",
     NETWORK,
 )
 register(
