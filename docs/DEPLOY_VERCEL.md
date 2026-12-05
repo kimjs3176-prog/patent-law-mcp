@@ -30,6 +30,7 @@
 | `KIPRIS_API_KEY` | **넣지 않음 (권장)** | — | 공개 운영에서는 모든 사용자가 한 키의 호출 한도를 나눠 써 금방 막힙니다. 키가 없으면 검색은 Google Patents로 하고, 공식 KIPRIS 검색이 필요한 사용자는 커넥터 요청 헤더 `x-api-key`로 본인 키를 씁니다 |
 | `LAW_OC` | 선택 | 국가법령정보 공동활용 OC | 행정규칙 검색(`search_laws` kind=admrul)과, 설정 시 법령 조회를 Open API로 직접 처리. 없으면 법령 조회는 법제처 국가법령정보 MCP를 경유합니다. 운영 배포(patent-law-mcp.vercel.app)에서 2026-11-22 동작 확인. Open API 신청 정보의 IP·도메인 등록 조건에 따라 막히면 이 값을 지우십시오. 원문 개정 점검(`check_legal_source_updates`)은 이 값 없이 동작합니다 |
 | `PATENT_LAW_MCP_PROFILE` | 선택 | `national` (기본) | `public_research`(대학·출연연), `private_company`(민간 기업) |
+| `PATENT_LAW_MCP_LAW_PROXY` | 선택 | `on` (기본) | `off`면 법제처 국가법령정보 MCP 중계 도구(`law_*` 8개) 끔 |
 | `PATENT_LAW_MCP_CACHE` | 설정 불필요 | — | Vercel에서는 자동으로 `/tmp/patent-law-mcp/cache.sqlite3`를 씁니다 (`off`로 끌 수 있음) |
 
 `PATENT_LAW_MCP_ALLOW_ANONYMOUS`도 `PATENT_LAW_MCP_TOKEN`도 넣지 않으면 서버는 공개로 넘어가지 않고 `/mcp` 요청을 503(설정 필요)으로 거부합니다. 공개는 이 값으로 명시적으로 켜야 합니다.

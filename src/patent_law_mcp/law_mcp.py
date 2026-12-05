@@ -18,7 +18,11 @@ _ids = itertools.count(1)
 
 
 class LawMcpError(RuntimeError):
-    """법제처 MCP 호출 실패 (접속·프로토콜·도구 오류)"""
+    """법제처 MCP 호출 실패. network=True면 접속 실패(확인 불가), False면 법제처가 답한 오류(찾지 못함·인자 오류 등)"""
+
+    def __init__(self, message: str, network: bool = False):
+        super().__init__(message)
+        self.network = network
 
 
 def call(tool: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -30,11 +34,11 @@ def call(tool: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             ENDPOINT, content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers=headers, timeout=max(settings.request_timeout_seconds, 30)))
     except Exception as e:  # noqa: BLE001
-        raise LawMcpError(f"{SOURCE_NAME} 접속 실패 ({type(e).__name__}: {e})"[:200]) from e
+        raise LawMcpError(f"{SOURCE_NAME} 접속 실패 ({type(e).__name__}: {e})"[:200], network=True) from e
     try:
         envelope = json.loads(text)
     except ValueError as e:
-        raise LawMcpError(f"{SOURCE_NAME} 응답을 해석하지 못했습니다.") from e
+        raise LawMcpError(f"{SOURCE_NAME} 응답을 해석하지 못했습니다.", network=True) from e
     if "error" in envelope:
         raise LawMcpError(f"{SOURCE_NAME} 오류: {envelope['error'].get('message', envelope['error'])}")
     result = envelope.get("result") or {}

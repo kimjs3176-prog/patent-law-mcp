@@ -104,7 +104,7 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
     # 0. 서버 기본
     tools = await session.list_tools()
     names = {t.name for t in tools.tools}
-    results.append(("0. 서버", "도구 목록", "PASS" if len(names) == 26 else "FAIL", f"{len(names)}개"))
+    results.append(("0. 서버", "도구 목록", "PASS" if len(names) == 34 else "FAIL", f"{len(names)}개"))
 
     # 1. 기술이전 상담 (국유특허·실데이터)
     s = "1. 기술이전 상담"
@@ -266,6 +266,27 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
                                and isinstance(d.get("upcoming_changes"), list),
                                str(d)[:200]), network=True)
 
+    # 11-1. 법제처 국가법령정보 MCP 중계 (특허 업무용 도구 8개, 실데이터)
+    s = "11-1. 법제처 MCP 중계"
+    relayed = lambda e, d: ok(not e and d.get("source") == "법제처 국가법령정보 MCP" and d.get("relayed_tool"), str(d)[:160])
+    for name, tool, args in [
+        ("행위시법 조문", "law_article_as_of_date", {"date": "20230510", "law_name": "발명진흥법", "no": "15"}),
+        ("개정 비교", "law_compare_versions", {"law_name": "발명진흥법", "no": "10의2"}),
+        ("시행예정 개정", "law_upcoming_changes", {"law_name": "특허법"}),
+        ("3단 비교", "law_three_tier", {"law_name": "발명진흥법", "no": "15"}),
+        ("별표 목록", "law_attached_form", {"law_name": "특허료 등의 징수규칙"}),
+        ("인용 조문 검증", "law_verify_citations", {"text": "특허법 제100조에 따라 전용실시권을 설정할 수 있다."}),
+    ]:
+        await step(s, name, tool, args, relayed, network=True)
+    found = await step(s, "판례 검색", "law_search_precedent", {"query": "직무발명", "full_text": True, "court": "대법원", "display": 5},
+                       relayed, network=True)
+    rows = (found or {}).get("결과") or []
+    prec_id = next((str(r.get("prec_id")) for r in rows if isinstance(r, dict) and r.get("prec_id")), None)
+    if prec_id:  # 검색 결과의 판례를 그대로 본문 조회 (사건번호를 지어내지 않음)
+        await step(s, "판례 본문", "law_get_precedent", {"prec_id": prec_id}, relayed, network=True)
+    else:
+        results.append((s, "판례 본문", "SKIP", "선행 판례 검색 결과 없음"))
+
     # 12. 근거 부족·불완전 입력에서 답변이 과도하게 단정되지 않는지 확인
     s = "12. 답변 품질"
     await step(s, "구성요소 명시적 부정", "verify_tech_transfer_scope_match",
@@ -315,7 +336,7 @@ async def http_session() -> List[Result]:
                 await session.initialize()
                 n = len((await session.list_tools()).tools)
                 _, data = await call(session, "calculate_patent_term", {"application_date": "2010-06-30"})
-                results.append(("13. HTTP 배포", "토큰 인증 후 호출", "PASS" if n == 26 and data["expiry_date"] == "2030-06-30" else "FAIL", f"도구 {n}개"))
+                results.append(("13. HTTP 배포", "토큰 인증 후 호출", "PASS" if n == 34 and data["expiry_date"] == "2030-06-30" else "FAIL", f"도구 {n}개"))
         r = httpx.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
                        headers={"accept": "application/json, text/event-stream"}, trust_env=False)
         results.append(("13. HTTP 배포", "토큰 없이 거부", "PASS" if r.status_code == 401 else "FAIL", f"HTTP {r.status_code}"))

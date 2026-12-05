@@ -60,6 +60,9 @@ EXPECTED_TOOLS = {
     "search_patents", "fetch_patent_smart", "search_laws", "get_law_article", "parse_raw_patent_text",
     # 요약 근거·권리범위
     "ground_summary_figures", "verify_tech_transfer_scope_match", "evaluate_patent_commercialization",
+    # 법제처 국가법령정보 MCP 중계 (특허 업무용만)
+    "law_article_as_of_date", "law_compare_versions", "law_upcoming_changes", "law_three_tier",
+    "law_attached_form", "law_verify_citations", "law_search_precedent", "law_get_precedent",
 }
 REMOVED_TOOLS = {  # 2026-11-22 도구 정리로 삭제
     "summarize_patent", "analyze_patent_document", "inspect_and_summarize_by_appno", "ground_patent_applications",

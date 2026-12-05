@@ -79,6 +79,7 @@ docker run -p 8000:8000 -e PATENT_LAW_MCP_TOKEN=긴-임의-문자열 -e KIPRIS_A
 | 설정 | 기본값 | 설명 |
 |:---|:---|:---|
 | `PATENT_LAW_MCP_PROFILE` | `national` | 기본 프로파일. 도구마다 `profile` 인자로 호출 단위 선택도 가능 |
+| `PATENT_LAW_MCP_LAW_PROXY` | `on` | `off`면 법제처 국가법령정보 MCP 중계 도구(`law_*` 8개)를 등록하지 않음. 법제처 MCP를 직접 연결해 쓸 때 중복 방지 |
 | `PATENT_LAW_MCP_POLICY_FILE` | — | 다른 정책 YAML 경로 |
 | `PATENT_LAW_MCP_CACHE` | `~/.cache/patent-law-mcp/cache.sqlite3` | 조회 캐시 경로, `off`면 끔 (특허 원문 7일, 검색·법령 24시간) |
 | `PATENT_LAW_MCP_CACHE_TTL_HOURS` | `168` | 캐시 기본 보관 시간(시간 단위) |
@@ -177,7 +178,7 @@ uv run python scripts/scenario_check.py
 python3 scripts/sync_upstream.py --check
 ```
 
-`scenario_check.py`는 서버를 별도 프로세스로 띄워 MCP 프로토콜(stdio·HTTP)로 실사용 시나리오(도구 26개 모두 포함)를 점검합니다. 네트워크가 없으면 `--offline`을 붙이십시오.
+`scenario_check.py`는 서버를 별도 프로세스로 띄워 MCP 프로토콜(stdio·HTTP)로 실사용 시나리오(도구 34개 모두 포함)를 점검합니다. 네트워크가 없으면 `--offline`을 붙이십시오.
 
 배포한 서버에 같은 시나리오를 돌리려면 `--url`로 커넥터 주소를 주십시오. 배포 서버의 환경변수(LAW_OC 등)와 네트워크로 실행되며, 법령 링크에 OC가 노출되지 않는지도 함께 확인합니다.
 
