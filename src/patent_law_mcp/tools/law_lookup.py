@@ -1,8 +1,10 @@
-"""국가법령정보 공동활용 Open API 조문 조회 (환경변수 LAW_OC 필요)
+"""법령 조문 조회
 
 - search_laws: 법령(target=law)·행정규칙(target=admrul) 목록 검색
 - get_law_article: 법령명 + 조문 번호로 현행 조문 원문(항·호 포함) 조회
 
+인증키(LAW_OC)가 없으면 법제처 국가법령정보 MCP(https://www.law.go.kr/lawmcp)를 경유합니다 — 법령은 키 없이 조회됩니다.
+LAW_OC가 있으면 국가법령정보 공동활용 Open API를 씁니다. 행정규칙(고시 등) 검색은 Open API에만 있어 LAW_OC가 필요합니다.
 OC는 open.law.go.kr에서 Open API 사용 신청 후 받은 아이디이며, 신청 시 호출할 서버의 IP·도메인을 등록해야 합니다.
 """
 
@@ -13,7 +15,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 import httpx
 from pydantic import Field
 
-from patent_law_mcp import cache, net
+from patent_law_mcp import cache, law_mcp, net
 from patent_law_mcp.config import settings
 
 LAW_API = "https://www.law.go.kr/DRF"
@@ -27,7 +29,7 @@ def _oc() -> str:
 def _need_oc() -> Dict[str, Any]:
     return {
         "found": False,
-        "error": "법령 조회에는 국가법령정보 공동활용 OC가 필요합니다 (환경변수 LAW_OC).",
+        "error": "행정규칙(고시·훈령·예규) 검색에는 국가법령정보 공동활용 OC가 필요합니다 (환경변수 LAW_OC). 법령(kind='law')은 키 없이 조회됩니다.",
         "how_to": "open.law.go.kr에서 회원가입 후 Open API 사용 신청(무료) 시 호출 서버의 IP·도메인을 등록하고, 받은 아이디를 LAW_OC로 설정하십시오.",
     }
 
@@ -103,12 +105,88 @@ def search_laws(
         page_size: 결과 건수
     """
     if not _oc():
-        return _need_oc()
+        if kind != "law":
+            return _need_oc()
+        return _search_via_law_mcp(query, page_size)
     try:
         rows = _search(query, kind, page_size)
     except LookupError as e:
         return {"found": False, "error": str(e)}
     return {"found": bool(rows), "source": "국가법령정보 공동활용 Open API", "query": query, "kind": kind, "results": rows}
+
+
+def _search_via_law_mcp(query: str, page_size: int) -> Dict[str, Any]:
+    try:
+        data = law_mcp.call("search_law_name", {"query": query, "display": page_size})
+    except law_mcp.LawMcpError as e:
+        return {"found": False, "error": str(e)}
+    rows = [{
+        "name": r.get("법령명", ""),
+        "kind": r.get("법령구분", ""),
+        "mst": r.get("MST", ""),
+        "effective_date": r.get("시행일자", ""),
+        "promulgation_date": r.get("공포일자", ""),
+        "ministry": r.get("소관부처", ""),
+        "link": _public_law_link(r.get("MST")),
+    } for r in _as_list(data.get("결과")) if isinstance(r, dict)]
+    compact = re.sub(r"\s+", "", query)
+    rows.sort(key=lambda r: re.sub(r"\s+", "", r["name"]) != compact)  # 이름이 정확히 같은 법령을 맨 앞에
+    return {"found": bool(rows), "source": law_mcp.SOURCE_NAME, "query": query, "kind": "law", "results": rows}
+
+
+def _format_mcp_article(data: Dict[str, Any]) -> str:
+    lines = [str(data.get("본문") or "").strip()]
+    for hang in _as_list(data.get("항")):
+        if not isinstance(hang, dict):
+            continue
+        lines.append(str(hang.get("내용") or "").strip())
+        for ho in _as_list(hang.get("호")):
+            if isinstance(ho, dict):
+                lines.append("  " + str(ho.get("내용") or "").strip())
+                lines += ["    " + str(m.get("내용") or "").strip() for m in _as_list(ho.get("목")) if isinstance(m, dict)]
+    return "\n".join(x for x in lines if x.strip())
+
+
+def _article_via_law_mcp(law_name: str, jo: str) -> Dict[str, Any]:
+    no, branch = int(jo[:4]), int(jo[4:])
+    label = f"제{no}조" + (f"의{branch}" if branch else "")
+    compact_name = re.sub(r"\s+", "", law_name)
+    cache_key = f"mcp:{compact_name}:{jo}"
+    if hit := cache.get("law", cache_key, ttl_hours=24):
+        return hit
+    args: Dict[str, Any] = {"law_name": law_name, "no": no}
+    if branch:
+        args["branch"] = str(branch)
+    try:
+        data = law_mcp.call("get_article", args)
+    except law_mcp.LawMcpError as e:
+        return {"found": False, "error": str(e)}
+    got_name = str(data.get("법령명") or "")
+    if not got_name or data.get("법령명_주의") or re.sub(r"\s+", "", got_name) != compact_name:
+        return {
+            "found": False,
+            "error": f"'{law_name}'과(와) 정확히 일치하는 법령을 찾지 못했습니다." + (f" (조회된 법령: {got_name})" if got_name else ""),
+            "hint": "search_laws로 정확한 법령명을 확인하십시오.",
+            "detail": str(data.get("법령명_주의") or data.get("안내") or "")[:300],
+        }
+    text = _format_mcp_article(data)
+    if not text:
+        return {"found": False, "error": f"{got_name}에서 {label}를 찾지 못했습니다.", "detail": str(data.get("안내") or "")[:300]}
+    result = {
+        "found": True,
+        "source": law_mcp.SOURCE_NAME,
+        "law_name": got_name,
+        "article": label,
+        "article_title": data.get("제목", ""),
+        "text": text,
+        "effective_date": data.get("법령_시행일자") or data.get("시행일자", ""),
+        "article_effective_date": data.get("시행일자", ""),
+        "notes": data.get("참고자료", ""),
+        "deleted": bool(re.match(r"제\s*\d+\s*조(?:\s*의\s*\d+)?\s*삭제", text)),
+        "link": data.get("출처", ""),
+    }
+    cache.put("law", cache_key, result)
+    return result
 
 
 def article_code(article: str) -> str:
@@ -142,12 +220,12 @@ def get_law_article(
     """법령명과 조문 번호로 현행 조문 원문(항·호·목 포함)과 시행일을 조회합니다.
 
     Args:
-        law_name: 법령명 (예: "특허법", "발명진흥법", "기술의 이전 및 사업화 촉진에 관한 법률")
+        law_name: 정식 법령명 (예: "특허법", "발명진흥법", "기술의 이전 및 사업화 촉진에 관한 법률")
         article: 조문 번호 (예: "제100조", "15의2", "88")
     """
-    if not _oc():
-        return _need_oc()
     jo = article_code(article)
+    if not _oc():
+        return _article_via_law_mcp(law_name, jo)
     compact_name = re.sub(r"\s+", "", law_name)
     cache_key = f"v2:{compact_name}:{jo}"  # v2: OC 없는 공개 링크 (이전 캐시의 OC 포함 링크를 쓰지 않음)
     if hit := cache.get("law", cache_key, ttl_hours=24):

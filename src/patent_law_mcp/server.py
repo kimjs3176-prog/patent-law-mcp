@@ -44,6 +44,7 @@ from patent_law_mcp.tools.national_disposal import (
     plan_national_disposal,
 )
 from patent_law_mcp.tools.kipris_connector import fetch_patent_smart
+from patent_law_mcp.tools import law_proxy
 from patent_law_mcp.tools.law_lookup import get_law_article, search_laws
 from patent_law_mcp.tools.patent_search import search_patents
 
@@ -59,7 +60,11 @@ mcp = FastMCP(
         "프로파일은 profile 인자나 PATENT_LAW_MCP_PROFILE로 보조 지원합니다. "
         "도구가 found=False·warnings·'미확인'을 반환하면 그 사실을 그대로 전달하고, 특허번호·출원인·수치를 추측해 채우지 마십시오. "
         "법령·고시 기준값은 policies/kipo_notice_rules.yaml에 있으며, verification_notes에 원문 확인이 필요한 항목이 표시됩니다. "
-        "결과의 legal_audit_basis.source_text_verified_on은 원문 대조일이며, 그 이후 개정 여부는 check_legal_source_updates로 확인합니다."
+        "결과의 legal_audit_basis.source_text_verified_on은 원문 대조일이며, 그 이후 개정 여부는 check_legal_source_updates로 확인합니다. "
+        "일반 법령 질문(과거 시점 조문, 개정 전후 비교, 시행예정, 시행령·시행규칙 3단 비교, 별표, 판례, 인용 조문 검증)은 "
+        + ("law_ 로 시작하는 도구(법제처 국가법령정보 MCP 중계)로 확인합니다. " if law_proxy.enabled()
+           else "법제처 국가법령정보 MCP(https://www.law.go.kr/lawmcp)를 함께 연결해 확인하십시오. ")
+        + "get_law_article·search_laws도 인증키가 없으면 그 MCP를 경유합니다."
     ),
 )
 
@@ -226,13 +231,13 @@ register(
 register(
     search_laws,
     "search_laws",
-    "국가법령정보센터에서 법령(법률·시행령·시행규칙) 또는 행정규칙(고시 등) 검색 (LAW_OC 필요)",
+    "법령(법률·시행령·시행규칙) 이름 검색 — 인증키 없이 법제처 국가법령정보 MCP 경유. 행정규칙(고시 등, kind='admrul')은 LAW_OC 필요",
     NETWORK,
 )
 register(
     get_law_article,
     "get_law_article",
-    "법령명과 조문 번호로 현행 조문 원문(항·호·목)과 시행일 조회 (예: 특허법 제100조, LAW_OC 필요)",
+    "정식 법령명과 조문 번호로 현행 조문 원문(항·호·목)과 시행일 조회 (예: 특허법 제100조). 인증키 없이 법제처 국가법령정보 MCP 경유",
     NETWORK,
 )
 register(
@@ -260,6 +265,11 @@ register(
     "verify_tech_transfer_scope_match",
     "청구항 구성요소와 도입 희망 기업 제품 설명의 키워드 1차 대조 (부정 표현 반영, 침해 감정 아님)",
 )
+
+# 법제처 국가법령정보 MCP 중계 (특허 업무에 쓰는 도구만) — PATENT_LAW_MCP_LAW_PROXY=off 로 끔
+if law_proxy.enabled():
+    for _fn, _name, _desc in law_proxy.TOOLS:
+        register(_fn, _name, _desc, NETWORK)
 
 
 def main(argv=None):

@@ -2,6 +2,7 @@
 
 import json
 
+import httpx
 import pytest
 
 from patent_law_mcp import legal_sources as ls
@@ -12,10 +13,9 @@ ART9 = "제9조(최소실시료) ① 전용실시권자는 실시료의 일부�
 ART10 = "제10조(전용실시계약의 갱신) ④ 만료되는 날을 기준으로 30일 전까지 신청해야 한다."
 
 
-@pytest.fixture
-def setup(tmp_path, monkeypatch):
+def _install(tmp_path, monkeypatch, source):
     src = tmp_path / "legal_sources.yaml"
-    src.write_text(json.dumps({"sources": [NOTICE]}, ensure_ascii=False), encoding="utf-8")
+    src.write_text(json.dumps({"sources": [source]}, ensure_ascii=False), encoding="utf-8")
     base = tmp_path / "legal_baseline.json"
     monkeypatch.setattr(ls, "SOURCES_FILE", src)
     monkeypatch.setattr(ls, "BASELINE_FILE", base)
@@ -23,6 +23,16 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(ls, "load_baseline", lambda path=base: json.loads(base.read_text(encoding="utf-8")) if base.exists() else {"verified_on": None, "sources": {}})
     ls.update_baseline(fetch=lambda s: ({"seq": "1", "effective_date": ""}, {"제9조": ART9, "제10조": ART10}), path=base)
     return base
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    return _install(tmp_path, monkeypatch, NOTICE)
+
+
+@pytest.fixture
+def law_setup(tmp_path, monkeypatch):
+    return _install(tmp_path, monkeypatch, {**NOTICE, "id": "regulation", "kind": "law", "name": "어떤 규정"})
 
 
 def test_split_articles_handles_branch_numbers_and_addenda():
@@ -111,3 +121,108 @@ def test_partial_update_keeps_global_date_at_oldest(setup, monkeypatch):
     ls.update_baseline(ids=["notice"], fetch=lambda s: ({"seq": "9", "effective_date": ""}, {"제9조": ART9, "제10조": ART10}), path=setup)
     after = json.loads(setup.read_text(encoding="utf-8"))
     assert after["verified_on"] == "2020-01-01" and after["sources"]["notice"]["verified_on"] != "2020-01-01"
+
+
+def _resp(status, text="ok"):
+    return httpx.Response(status, text=text, request=httpx.Request("GET", "https://www.law.go.kr/"))
+
+
+def test_transient_errors_are_retried():
+    calls, slept = [], []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectError("Connection reset by peer")
+        if len(calls) == 2:
+            return _resp(503)
+        return _resp(200, "본문")
+
+    assert ls._with_retry(flaky, sleep=slept.append) == "본문"
+    assert len(calls) == 3 and len(slept) == 2
+
+
+def test_non_transient_errors_are_not_retried():
+    calls = []
+
+    def not_found():
+        calls.append(1)
+        return _resp(404)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        ls._with_retry(not_found, sleep=lambda _: None)
+    assert len(calls) == 1
+
+
+def test_retry_gives_up_after_limit():
+    calls = []
+
+    def down():
+        calls.append(1)
+        raise httpx.ConnectError("reset")
+
+    with pytest.raises(httpx.ConnectError):
+        ls._with_retry(down, sleep=lambda _: None)
+    assert len(calls) == 3
+
+
+def test_network_failure_is_reported_as_unchecked(setup):
+    def reset(s):
+        raise httpx.ConnectError("Connection reset by peer")
+    r = ls.check_sources(fetch=reset)
+    assert r["summary"] == "확인 불가 — 원문 접속 실패" and r["network_error_only"]
+    assert r["unchanged"] == [] and len(r["unchecked"]) == len(r["errors"]) > 0
+
+
+def test_structure_error_is_not_network_only(setup):
+    def boom(s):
+        raise ls.LawSourceError("화면 구조 변경")
+    r = ls.check_sources(fetch=boom)
+    assert not r["network_error_only"] and r["unchecked"]
+
+
+def _upcoming(seq, scheduled=()):
+    return lambda s: {"current": {"seq": seq, "effective_date": "20251001"}, "upcoming": list(scheduled), "detail": {}, "url": "u"}
+
+
+def test_upcoming_changes_are_reported(law_setup):
+    ok = lambda s: ({"seq": "1", "effective_date": ""}, {"제9조": ART9, "제10조": ART10})
+    r = ls.check_sources(fetch=ok, upcoming=_upcoming("1", [{"시행일자": "20270101", "제개정구분": "일부개정"}]))
+    assert r["upcoming_changes"] and r["upcoming_changes"][0]["scheduled"][0]["시행일자"] == "20270101"
+    assert "시행예정 개정" in ls.render_report(r) and "20270101" in ls.render_report(r)
+
+
+def test_version_fallback_when_page_unreachable(law_setup):
+    def reset(s):
+        raise httpx.ConnectError("Connection reset by peer")
+    same = ls.check_sources(fetch=reset, upcoming=_upcoming("1"))
+    assert same["summary"] == "변경 없음" and not same["errors"] and same["unchanged"]
+    moved = ls.check_sources(fetch=reset, upcoming=_upcoming("2"))
+    c = moved["changed"][0]
+    assert c["version_changed"] and c["status"].startswith("버전 변경") and "법제처" in c["checked_by"]
+    assert "확인 방법" in ls.render_report(moved)
+
+
+def test_upcoming_failure_does_not_block_check(law_setup):
+    def down(s):
+        raise RuntimeError("mcp down")
+    ok = lambda s: ({"seq": "1", "effective_date": ""}, {"제9조": ART9, "제10조": ART10})
+    r = ls.check_sources(fetch=ok, upcoming=down)
+    assert r["summary"] == "변경 없음" and r["upcoming_errors"]
+
+
+def test_upcoming_is_skipped_for_admin_rules(setup):
+    def never(s):
+        raise AssertionError("행정규칙은 법제처 MCP 시행예정 조회 대상이 아님")
+    ok = lambda s: ({"seq": "1", "effective_date": ""}, {"제9조": ART9, "제10조": ART10})
+    assert ls.check_sources(fetch=ok, upcoming=never)["upcoming_errors"] == []
+
+
+def test_upcoming_from_law_mcp_rejects_other_law(monkeypatch):
+    monkeypatch.setattr(ls.law_mcp, "call", lambda tool, args: {"법령명": "다른 법", "현행_시행본": {"mst": "9"}, "시행예정": []})
+    with pytest.raises(ls.LawSourceError, match="다른 법령"):
+        ls.upcoming_from_law_mcp({"name": "특허법"})
+    monkeypatch.setattr(ls.law_mcp, "call", lambda tool, args: {"법령명": "특허법", "현행_시행본": {"mst": "279827", "ef_yd": "20251111"},
+                                                                "시행예정": [{"시행일자": "20270101"}], "출처": "x"})
+    r = ls.upcoming_from_law_mcp({"name": "특허법"})
+    assert r["current"] == {"seq": "279827", "effective_date": "20251111"} and r["upcoming"][0]["시행일자"] == "20270101"

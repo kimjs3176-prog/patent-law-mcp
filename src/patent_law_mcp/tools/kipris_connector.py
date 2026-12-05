@@ -230,13 +230,26 @@ class KiprisKeyError(LookupError):
 _KEY_CODES = {"20", "21", "22", "30", "31", "32", "33"}
 _KEY_MSG = re.compile(r"KEY|LIMITED_NUMBER|ACCESS_DENIED|EXPIRED|UNREGISTERED_IP|UNSIGNED|서비스\s*키|인증\s*키|트래픽|한도", re.I)
 KEY_ERROR_HELP = ("커넥터 요청 헤더 x-api-key에 넣은 본인 KIPRIS 키(로컬 실행은 KIPRIS_API_KEY)가 맞는지, "
-                  "일일 호출 한도를 넘지 않았는지 확인하십시오. 한도는 다음 날 초기화됩니다")
+                  "호출 한도를 넘지 않았는지 확인하십시오")
+SERVER_KEY_ERROR_HELP = ("이 서버의 공용(기관) KIPRIS 키가 호출 한도를 넘었거나 동작하지 않습니다. "
+                         "본인 KIPRIS Plus 키가 있으면 커넥터 요청 헤더 x-api-key로 보내 공식 검색을 쓰고, 없으면 서버 운영자에게 알리십시오")
+
+
+def key_error_help() -> str:
+    """키 오류 안내 — 공용 키를 쓰는 사용자에게 '본인 키를 확인하라'고 하지 않도록 키 출처별로 다르게."""
+    return SERVER_KEY_ERROR_HELP if settings.kipris_key_source == "server" else KEY_ERROR_HELP
+
+
+def key_used_label() -> str:
+    return {"user": "사용자 본인 키(x-api-key)", "server": "서버 공용(기관) 키"}.get(settings.kipris_key_source, "")
 
 
 def kipris_api_check(root: ET.Element) -> None:
     """오류 응답이면 예외를 냅니다 (인증키·한도 오류는 KiprisKeyError). item이 없는 것만으로는 오류로 보지 않습니다."""
     code = _text(root, ".//header/resultCode") or _text(root, ".//returnReasonCode")  # 뒤쪽: data.go.kr 게이트웨이 형식
-    if _text(root, ".//header/successYN").upper() != "N" and not _text(root, ".//returnReasonCode"):
+    failed = (_text(root, ".//header/successYN").upper() == "N" or bool(_text(root, ".//returnReasonCode"))
+              or code.strip() not in ("", "0", "00"))  # successYN이 빠진 오류 응답(예: resultCode 22 한도 초과)도 오류로
+    if not failed:
         return
     msg = _text(root, ".//header/resultMsg") or _text(root, ".//returnAuthMsg") or _text(root, ".//errMsg")
     err = f"{code} {msg}".strip() or ET.tostring(root, encoding="unicode")[:300]
@@ -294,13 +307,14 @@ def fetch_from_kipris_api(application_digits: str, service_key: str) -> Tuple[Op
     except ET.ParseError:
         return None, "KIPRIS 응답을 XML로 해석하지 못했습니다."
     except KiprisKeyError as e:
-        return None, f"KIPRIS 인증키·호출 한도 오류: {mask_key(str(e), service_key)} ({KEY_ERROR_HELP})"
+        return None, f"KIPRIS 인증키·호출 한도 오류: {mask_key(str(e), service_key)} ({key_error_help()})"
     except LookupError as e:
         return None, f"KIPRIS: {mask_key(str(e), service_key)} (인증키·출원번호를 확인하십시오)"
 
     if data["_check"]["application"] != application_digits:
         return None, f"KIPRIS가 다른 출원번호({data['_check']['application'] or '없음'})를 반환해 결과를 버렸습니다."
     data["source"] = "KIPRIS Plus 공식 Open API"
+    data["key_used"] = key_used_label()
     return data, "KIPRIS에서 출원번호 일치 확인"
 
 

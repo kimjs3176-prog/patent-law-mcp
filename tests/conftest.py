@@ -31,6 +31,8 @@ def offline(monkeypatch):
         raise AssertionError(f"예상하지 못한 네트워크 호출: {url}")
 
     monkeypatch.setattr(net, "http_get", blocked)
+    monkeypatch.setattr(net, "http_post", blocked)
+    monkeypatch.setattr(net, "RETRY_DELAYS", (0.0, 0.0))
 
 
 @pytest.fixture

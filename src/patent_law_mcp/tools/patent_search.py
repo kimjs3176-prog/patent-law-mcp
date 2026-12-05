@@ -20,7 +20,8 @@ from pydantic import Field
 from patent_law_mcp import cache, net
 from patent_law_mcp.config import settings
 from patent_law_mcp.tools.kipris_connector import (
-    KEY_ERROR_HELP,
+    key_error_help,
+    key_used_label,
     KiprisKeyError,
     _digits,
     _format_app,
@@ -252,7 +253,7 @@ def search_patents(
     except ET.ParseError:
         kipris_error = "KIPRIS 응답을 XML로 해석하지 못했습니다."
     except KiprisKeyError as e:
-        kipris_error = f"KIPRIS 인증키·호출 한도 오류: {mask_key(str(e), key)} ({KEY_ERROR_HELP})"
+        kipris_error = f"KIPRIS 인증키·호출 한도 오류: {mask_key(str(e), key)} ({key_error_help()})"
     except LookupError as e:
         kipris_error = f"KIPRIS: {mask_key(str(e), key)}"
     if kipris_error:
@@ -266,6 +267,7 @@ def search_patents(
     result = {
         "found": bool(parsed["items"]),
         "source": "KIPRIS Plus 공식 Open API",
+        "key_used": key_used_label(),
         "search_mode": mode,
         "query": query,
         "applicant": applicant,

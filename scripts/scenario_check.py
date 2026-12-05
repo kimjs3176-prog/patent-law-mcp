@@ -4,7 +4,7 @@
   uv run python scripts/scenario_check.py            # stdio + HTTP 시나리오 전체
   uv run python scripts/scenario_check.py --offline  # 네트워크가 필요한 시나리오 제외
 
-네트워크 시나리오는 Google Patents(공개 웹)를 실제로 조회합니다. 일시적 접속 제한(503)이면 SKIP으로 표시합니다.
+네트워크 시나리오는 Google Patents·국가법령정보센터(공개 웹)를 실제로 조회합니다. 일시적 접속 제한(429·503)이나 연결 끊김이면 SKIP으로 표시합니다.
 """
 
 import argparse
@@ -71,6 +71,10 @@ def network_guard(data: Dict[str, Any]) -> None:
     attempts = " ".join(a.get("result", "") for a in data.get("attempts", [])) if isinstance(data, dict) else ""
     if not data.get("found") and ("503" in attempts or "429" in attempts or "접속 실패" in attempts):
         raise Skip(f"일시적 접속 제한/네트워크: {attempts[:80]}")
+    if data.get("found") is False and "접속 실패" in str(data.get("error", "")):
+        raise Skip(f"일시적 접속 제한/네트워크: {data['error'][:80]}")
+    if data.get("network_error_only"):  # check_legal_source_updates: 원문 접속이 모두 일시적 오류로 실패
+        raise Skip(f"일시적 접속 제한/네트워크: 국가법령정보센터 {data['errors'][0]['error'][:60]}")
 
 
 async def run_steps(session: ClientSession, offline: bool, remote: bool = False) -> List[Result]:
@@ -100,7 +104,7 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
     # 0. 서버 기본
     tools = await session.list_tools()
     names = {t.name for t in tools.tools}
-    results.append(("0. 서버", "도구 목록", "PASS" if len(names) == 26 else "FAIL", f"{len(names)}개"))
+    results.append(("0. 서버", "도구 목록", "PASS" if len(names) == 34 else "FAIL", f"{len(names)}개"))
 
     # 1. 기술이전 상담 (국유특허·실데이터)
     s = "1. 기술이전 상담"
@@ -198,16 +202,13 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
     await step(s, "특허 검색 (키 없음 → Google)", "search_patents", {"query": "떡"},
                lambda e, d: ok(not e and ((d["found"] and d["source"].startswith("Google Patents") and d["results"][0]["publication_number"].startswith("KR"))
                                           or (not d["found"] and "x-api-key" in d.get("how_to", ""))), str(d)[:160]), network=True)
-    if remote:  # 배포 서버에는 LAW_OC가 있을 수 있다: 있으면 원문과 OC 없는 공개 링크, 없으면 안내
-        await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
-                   lambda e, d: ok(not e and ((d["found"] and "전용실시권" in d["text"] and "OC=" not in json.dumps(d))
-                                              or (not d["found"] and "LAW_OC" in d.get("error", ""))), str(d)[:160]), network=True)
-    else:
-        await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
-                   lambda e, d: ok(not e and d["found"] is False and "LAW_OC" in d["error"], str(d)[:120]))
+    # 키가 없으면 법제처 국가법령정보 MCP를 경유한다 (배포 서버에 LAW_OC가 있으면 Open API) — 어느 쪽이든 링크에 OC가 없어야 한다
+    await step(s, "법령 조문", "get_law_article", {"law_name": "특허법", "article": "제100조"},
+               lambda e, d: ok(not e and d["found"] and "전용실시권" in d["text"] and "OC=" not in json.dumps(d), str(d)[:160]),
+               network=True)
     await step(s, "법령 검색", "search_laws", {"query": "직무발명", "kind": "law"},
-               lambda e, d: ok(not e and ((d["found"] and d["results"] and all("OC=" not in r["link"] for r in d["results"]))
-                                          or (not d["found"] and "LAW_OC" in d.get("error", ""))), str(d)[:160]), network=remote)
+               lambda e, d: ok(not e and d["found"] and d["results"] and all("OC=" not in r["link"] for r in d["results"]), str(d)[:160]),
+               network=True)
     await step(s, "출원번호 조회 (키 없음)", "fetch_patent_smart", {"patent_identifier": "10-2010-0062402"},
                lambda e, d: ok(not e and d["found"] is False and any("publication" in n for n in d["next_steps"]), str(d)[:120]))
 
@@ -261,8 +262,30 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
                lambda e, d: ok(not e and d["patents"][0]["patent_id"] == "A" and d["patents"][0]["category"] == "추가납부기간", str(d)[:160]))
 
     await step(s, "근거 법령 개정 여부 (실데이터)", "check_legal_source_updates", {"refresh": True},
-               lambda e, d: ok(not e and not d["errors"] and d["baseline_verified_on"] and d["summary"] in ("변경 없음", "변경 있음 — 원문 검토 필요"),
+               lambda e, d: ok(not e and not d["errors"] and d["baseline_verified_on"] and d["summary"] in ("변경 없음", "변경 있음 — 원문 검토 필요")
+                               and isinstance(d.get("upcoming_changes"), list),
                                str(d)[:200]), network=True)
+
+    # 11-1. 법제처 국가법령정보 MCP 중계 (특허 업무용 도구 8개, 실데이터)
+    s = "11-1. 법제처 MCP 중계"
+    relayed = lambda e, d: ok(not e and d.get("source") == "법제처 국가법령정보 MCP" and d.get("relayed_tool"), str(d)[:160])
+    for name, tool, args in [
+        ("행위시법 조문", "law_article_as_of_date", {"date": "20230510", "law_name": "발명진흥법", "no": "15"}),
+        ("개정 비교", "law_compare_versions", {"law_name": "발명진흥법", "no": "10의2"}),
+        ("시행예정 개정", "law_upcoming_changes", {"law_name": "특허법"}),
+        ("3단 비교", "law_three_tier", {"law_name": "발명진흥법", "no": "15"}),
+        ("별표 목록", "law_attached_form", {"law_name": "특허료 등의 징수규칙"}),
+        ("인용 조문 검증", "law_verify_citations", {"text": "특허법 제100조에 따라 전용실시권을 설정할 수 있다."}),
+    ]:
+        await step(s, name, tool, args, relayed, network=True)
+    found = await step(s, "판례 검색", "law_search_precedent", {"query": "직무발명", "full_text": True, "court": "대법원", "display": 5},
+                       relayed, network=True)
+    rows = (found or {}).get("결과") or []
+    prec_id = next((str(r.get("prec_id")) for r in rows if isinstance(r, dict) and r.get("prec_id")), None)
+    if prec_id:  # 검색 결과의 판례를 그대로 본문 조회 (사건번호를 지어내지 않음)
+        await step(s, "판례 본문", "law_get_precedent", {"prec_id": prec_id}, relayed, network=True)
+    else:
+        results.append((s, "판례 본문", "SKIP", "선행 판례 검색 결과 없음"))
 
     # 12. 근거 부족·불완전 입력에서 답변이 과도하게 단정되지 않는지 확인
     s = "12. 답변 품질"
@@ -313,7 +336,7 @@ async def http_session() -> List[Result]:
                 await session.initialize()
                 n = len((await session.list_tools()).tools)
                 _, data = await call(session, "calculate_patent_term", {"application_date": "2010-06-30"})
-                results.append(("13. HTTP 배포", "토큰 인증 후 호출", "PASS" if n == 26 and data["expiry_date"] == "2030-06-30" else "FAIL", f"도구 {n}개"))
+                results.append(("13. HTTP 배포", "토큰 인증 후 호출", "PASS" if n == 34 and data["expiry_date"] == "2030-06-30" else "FAIL", f"도구 {n}개"))
         r = httpx.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
                        headers={"accept": "application/json, text/event-stream"}, trust_env=False)
         results.append(("13. HTTP 배포", "토큰 없이 거부", "PASS" if r.status_code == 401 else "FAIL", f"HTTP {r.status_code}"))
