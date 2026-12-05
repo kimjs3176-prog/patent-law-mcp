@@ -115,7 +115,7 @@ def test_user_kipris_key_from_connector_header_is_used_per_request(monkeypatch):
 
     c.post("/mcp", json=call, headers={**HDR, "x-api-key": "user-key-123"})
     assert seen == ["user-key-123"]
-    assert request_kipris_key.get() == ""  # 요청이 끝나면 비워짐
+    assert request_kipris_key.get() is None  # 요청이 끝나면 비워짐 (원격 요청 표시도 해제)
 
     c.post("/mcp", json=call, headers=HDR)  # 다음 사용자의 요청에는 남지 않음
     assert seen == ["user-key-123"]

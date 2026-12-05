@@ -226,3 +226,36 @@ def test_kipris_failure_falls_back_to_google(fake_http, monkeypatch):
     fake_http.routes["patents.google.com/xhr/query"] = (200, GOOGLE_JSON)
     r = search_patents("떡")
     assert r["found"] is True and "KIPRIS 실패로 대체" in r["source"] and "EXCEEDS" in r["kipris_error"]
+
+
+def test_shared_server_key_is_labeled_and_quota_help_points_to_own_key(fake_http, monkeypatch):
+    # 원격 배포에 운영자가 넣은 공용 키: 사용자는 키 없이 공식 검색, 한도가 차면 Google 대체 + '본인 키를 보내라' 안내
+    from patent_law_mcp.config import request_kipris_key, settings
+    monkeypatch.setenv("KIPRIS_API_KEY", "org-key")
+    token = request_kipris_key.set("")  # 원격 요청인데 사용자가 키를 보내지 않음
+    try:
+        assert settings.kipris_key_source == "server"
+        fake_http.routes["getWordSearch"] = (200, fixture_text("kipris_search.xml"))
+        r = search_patents("떡")
+        assert r["source"] == "KIPRIS Plus 공식 Open API" and r["key_used"] == "서버 공용(기관) 키"
+
+        fake_http.routes.clear()
+        fake_http.routes["getWordSearch"] = (200, "<response><header><resultCode>22</resultCode><resultMsg>LIMITED NUMBER OF SERVICE REQUESTS EXCEEDS</resultMsg></header></response>")
+        fake_http.routes["patents.google.com/xhr/query"] = (200, GOOGLE_JSON)
+        r = search_patents("떡", refresh=True)
+        assert r["found"] and "KIPRIS 실패로 대체" in r["source"]
+        assert "공용(기관) KIPRIS 키" in r["kipris_error"] and "x-api-key" in r["kipris_error"] and "org-key" not in str(r)
+    finally:
+        request_kipris_key.reset(token)
+
+
+def test_key_source_local_and_user(monkeypatch):
+    from patent_law_mcp.config import request_kipris_key, settings
+    assert settings.kipris_key_source == ""
+    monkeypatch.setenv("KIPRIS_API_KEY", "mine")
+    assert settings.kipris_key_source == "user"  # 로컬 실행의 환경변수 키는 본인 키
+    token = request_kipris_key.set("header-key")
+    try:
+        assert settings.kipris_key_source == "user" and settings.kipris_api_key == "header-key"
+    finally:
+        request_kipris_key.reset(token)
