@@ -189,6 +189,8 @@ def upcoming_from_law_mcp(source: Dict[str, Any]) -> Dict[str, Any]:
     if re.sub(r"\s+", "", name) != re.sub(r"\s+", "", source["name"]):
         raise LawSourceError(f"{source['name']}: 법제처 MCP가 다른 법령({name or '없음'})을 돌려주었습니다.")
     cur = data.get("현행_시행본") or {}
+    if not isinstance(cur, dict) or not cur.get("mst") or not isinstance(data.get("시행예정"), list) or any(not isinstance(u, dict) or not u.get("시행일자") for u in data["시행예정"]):
+        raise LawSourceError("법제처 MCP 응답 불완전: 현행 버전 또는 시행예정 목록 미확인")
     return {
         "current": {"seq": str(cur.get("mst") or ""), "effective_date": str(cur.get("ef_yd") or cur.get("시행일자") or "")},
         "upcoming": [u for u in (data.get("시행예정") or []) if isinstance(u, dict)],
@@ -203,7 +205,8 @@ def _version_only_result(source: Dict[str, Any], base: Optional[Dict[str, Any]],
     return {
         "id": source["id"],
         "name": source["name"],
-        "status": "버전 변경 — 원문 검토 필요" if changed else "변경 없음",
+        "status": "버전 변경 — 원문 검토 필요" if changed else "부분 확인 — 원문 미확인",
+        "verification_level": "version_only",
         "version_changed": bool(base) and changed,
         "current_version": current,
         "baseline_version": {k: base.get(k) for k in ("seq", "effective_date", "verified_on")} if base else None,
@@ -228,35 +231,62 @@ def check_sources(
         if upcoming and s["kind"] == "law":
             try:
                 info = upcoming(s)
+                if not isinstance(info.get("upcoming"), list) or not info.get("current", {}).get("seq"):
+                    raise LawSourceError("시행예정 응답 불완전")
                 if info["upcoming"]:
                     upcoming_changes.append({"id": s["id"], "name": s["name"], "scheduled": info["upcoming"],
                                              "detail": info.get("detail") or {}, "url": info.get("url", "")})
             except Exception as e:  # noqa: BLE001 — 시행예정 확인 실패는 본 점검을 막지 않음
+                info = None
                 upcoming_errors.append({"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:200]})
         try:
             version, articles = fetch(s)
         except Exception as e:  # noqa: BLE001 — 법령 하나 실패가 전체 점검을 막지 않도록
             if info and info["current"]["seq"]:
-                results.append(_version_only_result(s, base, info["current"]))
+                r = _version_only_result(s, base, info["current"])
+                r["original_error"] = f"{type(e).__name__}: {e}"[:300]
+                results.append(r)
                 continue
             errors.append({"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:300],
                            "transient": _is_transient(e)})
             continue
-        results.append(compare_source(s, base, version, articles))
+        r = compare_source(s, base, version, articles)
+        r["verification_level"] = "article_text"
+        results.append(r)
+    failed_upcoming = {e["id"] for e in upcoming_errors}
+    scheduled = {e["id"] for e in upcoming_changes}
+    laws = {s["id"] for s in sources if s["kind"] == "law"}
+    partial = []
+    for r in results:
+        sid = r["id"]
+        r["upcoming_status"] = ("not_applicable" if sid not in laws else "not_requested" if not upcoming else "failed" if sid in failed_upcoming else "scheduled" if sid in scheduled else "none")
+        if r["verification_level"] == "version_only" or r["upcoming_status"] in ("failed", "not_requested") or r["status"] == "기준선 없음" or any(f["type"] in ("기준선 없음", "조문 없음") for f in r["findings"]):
+            partial.append(r)
+            if r["status"] == "변경 없음":
+                r["status"] = "부분 확인 — 시행예정 미확인"
     changed = [r for r in results if r["status"] != "변경 없음"]
     network_only = bool(errors) and all(e["transient"] for e in errors)
     if network_only and not results:
         summary = "확인 불가 — 원문 접속 실패"
     elif errors:
         summary = "점검 오류 있음"
+    elif partial or upcoming_errors or not sources:
+        summary = "부분 확인 — 추가 검토 필요"
+    elif changed:
+        summary = "변경 있음 — 원문 검토 필요"
+    elif upcoming_changes:
+        summary = "시행예정 개정 있음"
     else:
-        summary = "변경 있음 — 원문 검토 필요" if changed else "변경 없음"
+        summary = "변경 없음"
     return {
         "checked_on": date.today().isoformat(),
         "baseline_verified_on": baseline.get("verified_on"),
         "summary": summary,
         "changed": changed,
-        "unchanged": [r["name"] for r in results if r["status"] == "변경 없음"],
+        "results": results,
+        "partial": partial,
+        "verification_complete": bool(sources) and not (partial or errors or upcoming_errors),
+        "unchanged": [r["name"] for r in results if r["status"] == "변경 없음" and r["upcoming_status"] != "scheduled"],
         "unchecked": [e["name"] for e in errors],
         "errors": errors,
         "network_error_only": network_only,
@@ -305,11 +335,14 @@ def render_report(result: Dict[str, Any]) -> str:
         f"- 결과: **{result['summary']}**",
         "",
     ]
-    for r in result["changed"]:
+    for r in result.get("results", result["changed"]):
         cur, old = r["current_version"], r["baseline_version"] or {}
         out.append(f"### [{r['name']}]({r['url']}) — {r['status']}")
         if r["version_changed"]:
             out.append(f"- 버전 변경: {old.get('seq')} ({old.get('effective_date') or '-'}) → {cur['seq']} ({cur.get('effective_date') or '-'})")
+        out.append(f"- 확인 수준: {r.get('verification_level', 'unknown')} · 시행예정: {r.get('upcoming_status', 'unknown')}")
+        if r.get("original_error"):
+            out.append(f"- 원문 조회 오류: {r['original_error']}")
         if r.get("checked_by"):
             out.append(f"- 확인 방법: {r['checked_by']}")
         elif not r["findings"]:
@@ -325,6 +358,10 @@ def render_report(result: Dict[str, Any]) -> str:
             dates = ", ".join(f"{x.get('시행일자', '?')} 시행({x.get('제개정구분', '')})" for x in u["scheduled"])
             out.append(f"- [{u['name']}]({u['url']}): {dates}")
         out.append("- 시행일 전에 바뀌는 조문이 정책 기준값에 영향을 주는지 미리 확인하십시오.")
+        out.append("")
+    if result.get("upcoming_errors"):
+        out.append("### 시행예정 조회 오류 (개정 여부 미확인)")
+        out += [f"- {e['name']}: {e['error']}" for e in result["upcoming_errors"]]
         out.append("")
     if result["errors"]:
         out.append("### 점검 오류")
@@ -344,15 +381,15 @@ def check_legal_source_updates(refresh: bool = False) -> Dict[str, Any]:
     """정책 기준값의 근거 법령·고시가 마지막 원문 대조 이후 바뀌었는지 국가법령정보센터 현재 원문으로 확인합니다.
 
     버전(공포·시행) 변경, 감시 조문의 본문 변경·삭제, 기준값 문구(예: '300만원', '3퍼센트') 누락을 보고합니다.
-    결과는 24시간 캐시합니다. 인증키가 필요 없습니다.
+    완전 확인 결과만 24시간 캐시합니다. 인증키가 필요 없습니다.
 
     Args:
         refresh: True면 캐시를 무시하고 다시 확인
     """
-    key = load_baseline().get("verified_on") or "none"
+    key = "v2:" + hashlib.sha256(BASELINE_FILE.read_bytes() + b"\x00" + SOURCES_FILE.read_bytes()).hexdigest() if BASELINE_FILE.exists() else "v2:none:" + hashlib.sha256(SOURCES_FILE.read_bytes()).hexdigest()
     if not refresh:
         hit = cache.get("legal_sources", key, ttl_hours=24)
-        if hit:
+        if hit and hit.get("verification_complete") is True:
             return hit
     result = check_sources(upcoming=upcoming_from_law_mcp)
     for r in result["changed"]:  # MCP 응답은 diff를 짧게
@@ -360,14 +397,14 @@ def check_legal_source_updates(refresh: bool = False) -> Dict[str, Any]:
             if f.get("diff"):
                 f["diff"] = f["diff"][:12]
     result["how_to_use"] = (
-        "summary가 '변경 없음'이면 도구 결과의 기준값을 그대로 써도 됩니다. '변경 있음'이면 해당 법령의 changed 항목과 "
+        "변경 없음은 감시 조문과 시행예정 조회 범위에 한정됩니다. 개별 사건의 적용 법령은 별도 확인하십시오. partial 및 upcoming_errors는 미확인 항목이며 버전 일치는 원문 일치를 보장하지 않습니다. '변경 있음'이면 해당 법령의 changed 항목과 "
         "링크된 원문을 먼저 확인하고, 영향 받는 값이 들어간 답변에는 그 사실을 함께 알리십시오. "
         "unchecked에 있는 법령은 원문을 받지 못해 개정 여부가 '미확인'입니다 — '변경 없음'으로 전하지 말고, "
         "network_error_only가 true면 잠시 후 refresh=True로 다시 확인하십시오. "
         "upcoming_changes에 있는 법령은 공포됐지만 아직 시행 전인 개정이 있으니, 시행일 이후 적용될 답변에는 그 사실을 알리십시오. "
         "조문 원문·개정 전후 비교는 법제처 국가법령정보 MCP(get_article, compare_law_versions, get_upcoming_changes)로 확인할 수 있습니다."
     )
-    if not result["errors"]:
+    if result["verification_complete"]:
         cache.put("legal_sources", key, result)
     return result
 

@@ -1,0 +1,36 @@
+name: Legal live verification
+on:
+  pull_request:
+    paths:
+      - 'src/patent_law_mcp/legal_sources.py'
+      - 'src/patent_law_mcp/law_mcp.py'
+      - '.github/workflows/legal-live-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+      - run: uv sync --locked
+      - name: Live DNS and independent endpoint checks
+        run: |
+          uv run python - <<'PY'
+          import socket
+          from patent_law_mcp import legal_sources as ls
+          import json
+          socket.getaddrinfo("www.law.go.kr", 443)
+          print("DNS resolution: OK", flush=True)
+          result = ls.check_sources(upcoming=ls.upcoming_from_law_mcp)
+          print(json.dumps(result, ensure_ascii=False, indent=2))
+          print(ls.render_report(result))
+          if not result["verification_complete"]:
+              raise SystemExit("Live verification incomplete")
+          if result["changed"] or result["upcoming_changes"]:
+              raise SystemExit("Legal changes require review")
+          PY

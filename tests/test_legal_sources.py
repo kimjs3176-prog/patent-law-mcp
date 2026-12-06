@@ -196,7 +196,11 @@ def test_version_fallback_when_page_unreachable(law_setup):
     def reset(s):
         raise httpx.ConnectError("Connection reset by peer")
     same = ls.check_sources(fetch=reset, upcoming=_upcoming("1"))
-    assert same["summary"] == "변경 없음" and not same["errors"] and same["unchanged"]
+    assert same["summary"] == "부분 확인 — 추가 검토 필요"
+    assert not same["errors"] and not same["unchanged"]
+    assert same["verification_complete"] is False
+    assert same["partial"][0]["verification_level"] == "version_only"
+    assert "Connection reset by peer" in ls.render_report(same)
     moved = ls.check_sources(fetch=reset, upcoming=_upcoming("2"))
     c = moved["changed"][0]
     assert c["version_changed"] and c["status"].startswith("버전 변경") and "법제처" in c["checked_by"]
@@ -208,7 +212,12 @@ def test_upcoming_failure_does_not_block_check(law_setup):
         raise RuntimeError("mcp down")
     ok = lambda s: ({"seq": "1", "effective_date": ""}, {"제9조": ART9, "제10조": ART10})
     r = ls.check_sources(fetch=ok, upcoming=down)
-    assert r["summary"] == "변경 없음" and r["upcoming_errors"]
+    assert r["summary"] == "부분 확인 — 추가 검토 필요"
+    assert r["upcoming_errors"] and not r["errors"] and not r["unchanged"]
+    assert r["verification_complete"] is False
+    assert r["partial"][0]["verification_level"] == "article_text"
+    assert r["partial"][0]["upcoming_status"] == "failed"
+    assert "mcp down" in ls.render_report(r)
 
 
 def test_upcoming_is_skipped_for_admin_rules(setup):
