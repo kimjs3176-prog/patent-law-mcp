@@ -123,6 +123,16 @@ def load_sources(path: Path = SOURCES_FILE) -> List[Dict[str, Any]]:
     return sources
 
 
+def _select_sources(ids: Optional[List[str]]) -> List[Dict[str, Any]]:
+    sources = load_sources()
+    if ids is None:
+        return sources
+    unknown = set(ids) - {s["id"] for s in sources}
+    if unknown or not ids:
+        raise LawSourceError("알 수 없거나 비어 있는 법령 점검 ID: " + (", ".join(sorted(unknown)) or "(없음)"))
+    return [s for s in sources if s["id"] in ids]
+
+
 def load_baseline(path: Path = BASELINE_FILE) -> Dict[str, Any]:
     if not path.exists():
         return {"verified_on": None, "sources": {}}
@@ -188,10 +198,15 @@ def upcoming_from_law_mcp(source: Dict[str, Any]) -> Dict[str, Any]:
     name = str(data.get("법령명") or "")
     if re.sub(r"\s+", "", name) != re.sub(r"\s+", "", source["name"]):
         raise LawSourceError(f"{source['name']}: 법제처 MCP가 다른 법령({name or '없음'})을 돌려주었습니다.")
-    cur = data.get("현행_시행본") or {}
+    cur = data.get("현행_시행본")
+    scheduled = data.get("시행예정")
+    if (not isinstance(cur, dict) or not str(cur.get("mst") or "").isdigit()
+            or not isinstance(scheduled, list)
+            or any(not isinstance(item, dict) or not item.get("시행일자") for item in scheduled)):
+        raise LawSourceError(f"{source['name']}: 현행 버전 또는 시행예정 목록의 응답 형식이 올바르지 않습니다.")
     return {
-        "current": {"seq": str(cur.get("mst") or ""), "effective_date": str(cur.get("ef_yd") or cur.get("시행일자") or "")},
-        "upcoming": [u for u in (data.get("시행예정") or []) if isinstance(u, dict)],
+        "current": {"seq": str(cur["mst"]), "effective_date": str(cur.get("ef_yd") or cur.get("시행일자") or "")},
+        "upcoming": scheduled,
         "detail": {k: v for k, v in data.items() if k not in ("안내", "법령명", "법령ID", "현행_시행본", "시행예정", "출처")},
         "url": data.get("출처", ""),
     }
@@ -199,12 +214,12 @@ def upcoming_from_law_mcp(source: Dict[str, Any]) -> Dict[str, Any]:
 
 def _version_only_result(source: Dict[str, Any], base: Optional[Dict[str, Any]], current: Dict[str, str]) -> Dict[str, Any]:
     """원문 화면을 받지 못했을 때 법제처 MCP의 현행 버전(mst)만으로 판단한 결과."""
-    changed = not base or base.get("seq") != current["seq"]
+    changed = bool(base) and base.get("seq") != current["seq"]
     return {
         "id": source["id"],
         "name": source["name"],
-        "status": "버전 변경 — 원문 검토 필요" if changed else "변경 없음",
-        "version_changed": bool(base) and changed,
+        "status": "버전 변경 — 원문 검토 필요" if changed else "버전만 확인 — 원문 미확인",
+        "version_changed": changed,
         "current_version": current,
         "baseline_version": {k: base.get(k) for k in ("seq", "effective_date", "verified_on")} if base else None,
         "findings": [],
@@ -219,9 +234,9 @@ def check_sources(
     upcoming: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """upcoming을 주면(법령만) 시행예정 개정을 함께 보고, 원문 화면을 못 받은 법령은 현행 버전 번호로라도 대조합니다."""
-    sources = [s for s in load_sources() if not ids or s["id"] in ids]
+    sources = _select_sources(ids)
     baseline = load_baseline()
-    results, errors, upcoming_changes, upcoming_errors = [], [], [], []
+    results, partial, errors, upcoming_changes, upcoming_errors = [], [], [], [], []
     for s in sources:
         base = baseline["sources"].get(s["id"])
         info = None
@@ -233,31 +248,43 @@ def check_sources(
                                              "detail": info.get("detail") or {}, "url": info.get("url", "")})
             except Exception as e:  # noqa: BLE001 — 시행예정 확인 실패는 본 점검을 막지 않음
                 upcoming_errors.append({"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:200]})
+                info = None
         try:
             version, articles = fetch(s)
         except Exception as e:  # noqa: BLE001 — 법령 하나 실패가 전체 점검을 막지 않도록
-            if info and info["current"]["seq"]:
-                results.append(_version_only_result(s, base, info["current"]))
-                continue
-            errors.append({"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:300],
-                           "transient": _is_transient(e)})
+            details = {"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:300],
+                       "transient": _is_transient(e)}
+            current = (info or {}).get("current") or {}
+            if current.get("seq"):
+                partial.append({**_version_only_result(s, base, current), "error": details["error"]})
+            else:
+                errors.append(details)
             continue
         results.append(compare_source(s, base, version, articles))
-    changed = [r for r in results if r["status"] != "변경 없음"]
-    network_only = bool(errors) and all(e["transient"] for e in errors)
+    changed = [r for r in results if r["status"] != "변경 없음"] + [r for r in partial if r["version_changed"]]
+    complete = not (errors or partial or upcoming_errors)
+    network_only = bool(errors) and not (results or partial) and all(e["transient"] for e in errors)
     if network_only and not results:
         summary = "확인 불가 — 원문 접속 실패"
     elif errors:
         summary = "점검 오류 있음"
+    elif not complete:
+        summary = "일부 미확인 — 원문·시행예정 확인 필요"
+    elif changed:
+        summary = "변경 있음 — 원문 검토 필요"
+    elif upcoming_changes:
+        summary = "시행예정 개정 있음 — 검토 필요"
     else:
-        summary = "변경 있음 — 원문 검토 필요" if changed else "변경 없음"
+        summary = "변경 없음"
     return {
         "checked_on": date.today().isoformat(),
         "baseline_verified_on": baseline.get("verified_on"),
         "summary": summary,
+        "complete": complete,
         "changed": changed,
+        "partial": partial,
         "unchanged": [r["name"] for r in results if r["status"] == "변경 없음"],
-        "unchecked": [e["name"] for e in errors],
+        "unchecked": [e["name"] for e in errors + partial],
         "errors": errors,
         "network_error_only": network_only,
         "upcoming_changes": upcoming_changes,
@@ -273,9 +300,7 @@ def update_baseline(
     """현재 원문으로 기준선을 갱신합니다. 원문 검토와 정책 YAML 반영을 마친 뒤에만 실행하십시오."""
     baseline = load_baseline(path)
     updated = []
-    for s in load_sources():
-        if ids and s["id"] not in ids:
-            continue
+    for s in _select_sources(ids):
         version, articles = fetch(s)
         missing = [a for a in (s.get("articles") or {}) if a not in articles]
         if missing:
@@ -319,12 +344,22 @@ def render_report(result: Dict[str, Any]) -> str:
             if f.get("diff"):
                 out += ["  ```diff", *[f"  {line}" for line in f["diff"]], "  ```"]
         out.append("")
+    if result.get("partial"):
+        out.append("### 현행 버전만 확인 (조문 본문 미확인)")
+        for r in result["partial"]:
+            old = (r["baseline_version"] or {}).get("seq") or "-"
+            out.append(f"- [{r['name']}]({r['url']}): 현행 버전 {r['current_version']['seq']} / 기준선 {old} — {r['error']}")
+        out.append("")
     if result.get("upcoming_changes"):
         out.append("### 시행예정 개정 (공포됐지만 아직 시행 전)")
         for u in result["upcoming_changes"]:
             dates = ", ".join(f"{x.get('시행일자', '?')} 시행({x.get('제개정구분', '')})" for x in u["scheduled"])
             out.append(f"- [{u['name']}]({u['url']}): {dates}")
         out.append("- 시행일 전에 바뀌는 조문이 정책 기준값에 영향을 주는지 미리 확인하십시오.")
+        out.append("")
+    if result.get("upcoming_errors"):
+        out.append("### 시행예정 조회 실패 (개정 없음이 아님)")
+        out += [f"- {e['name']}: {e['error']}" for e in result["upcoming_errors"]]
         out.append("")
     if result["errors"]:
         out.append("### 점검 오류")
@@ -344,15 +379,15 @@ def check_legal_source_updates(refresh: bool = False) -> Dict[str, Any]:
     """정책 기준값의 근거 법령·고시가 마지막 원문 대조 이후 바뀌었는지 국가법령정보센터 현재 원문으로 확인합니다.
 
     버전(공포·시행) 변경, 감시 조문의 본문 변경·삭제, 기준값 문구(예: '300만원', '3퍼센트') 누락을 보고합니다.
-    결과는 24시간 캐시합니다. 인증키가 필요 없습니다.
+    완료된 점검만 24시간 캐시합니다. 인증키가 필요 없습니다.
 
     Args:
         refresh: True면 캐시를 무시하고 다시 확인
     """
-    key = load_baseline().get("verified_on") or "none"
+    key = "v2:" + _sha(json.dumps([load_baseline(), load_sources()], ensure_ascii=False, sort_keys=True))
     if not refresh:
         hit = cache.get("legal_sources", key, ttl_hours=24)
-        if hit:
+        if hit and hit.get("complete") is True:
             return hit
     result = check_sources(upcoming=upcoming_from_law_mcp)
     for r in result["changed"]:  # MCP 응답은 diff를 짧게
@@ -360,14 +395,14 @@ def check_legal_source_updates(refresh: bool = False) -> Dict[str, Any]:
             if f.get("diff"):
                 f["diff"] = f["diff"][:12]
     result["how_to_use"] = (
-        "summary가 '변경 없음'이면 도구 결과의 기준값을 그대로 써도 됩니다. '변경 있음'이면 해당 법령의 changed 항목과 "
-        "링크된 원문을 먼저 확인하고, 영향 받는 값이 들어간 답변에는 그 사실을 함께 알리십시오. "
-        "unchecked에 있는 법령은 원문을 받지 못해 개정 여부가 '미확인'입니다 — '변경 없음'으로 전하지 말고, "
-        "network_error_only가 true면 잠시 후 refresh=True로 다시 확인하십시오. "
+        "complete가 true이고 summary가 '변경 없음'인 경우에만 감시 범위에서 변경이 발견되지 않았다고 전하십시오. "
+        "changed의 항목은 링크된 원문과 영향 받는 기준값을 확인하십시오. "
+        "unchecked와 partial에 있는 법령은 현행 조문 본문이 미확인입니다. upcoming_errors에 있는 법령은 시행예정 여부가 미확인입니다. "
+        "미확인을 '변경 없음'으로 전하지 말고, 잠시 후 refresh=True로 다시 확인하십시오. "
         "upcoming_changes에 있는 법령은 공포됐지만 아직 시행 전인 개정이 있으니, 시행일 이후 적용될 답변에는 그 사실을 알리십시오. "
         "조문 원문·개정 전후 비교는 법제처 국가법령정보 MCP(get_article, compare_law_versions, get_upcoming_changes)로 확인할 수 있습니다."
     )
-    if not result["errors"]:
+    if result["complete"]:
         cache.put("legal_sources", key, result)
     return result
 
