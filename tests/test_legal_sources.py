@@ -196,7 +196,10 @@ def test_version_fallback_when_page_unreachable(law_setup):
     def reset(s):
         raise httpx.ConnectError("Connection reset by peer")
     same = ls.check_sources(fetch=reset, upcoming=_upcoming("1"))
-    assert same["summary"] == "변경 없음" and not same["errors"] and same["unchanged"]
+    assert "미확인" in same["summary"] and not same["errors"] and not same["unchanged"]
+    assert same["complete"] is False and same["unchecked"] == ["어떤 규정"]
+    assert same["partial"][0]["status"].startswith("버전만 확인")
+    assert "현행 버전만 확인" in ls.render_report(same)
     moved = ls.check_sources(fetch=reset, upcoming=_upcoming("2"))
     c = moved["changed"][0]
     assert c["version_changed"] and c["status"].startswith("버전 변경") and "법제처" in c["checked_by"]
@@ -208,7 +211,9 @@ def test_upcoming_failure_does_not_block_check(law_setup):
         raise RuntimeError("mcp down")
     ok = lambda s: ({"seq": "1", "effective_date": ""}, {"제9조": ART9, "제10조": ART10})
     r = ls.check_sources(fetch=ok, upcoming=down)
-    assert r["summary"] == "변경 없음" and r["upcoming_errors"]
+    assert "미확인" in r["summary"] and r["upcoming_errors"]
+    assert r["unchanged"] == ["어떤 규정"] and r["complete"] is False
+    assert "시행예정 조회 실패" in ls.render_report(r) and "mcp down" in ls.render_report(r)
 
 
 def test_upcoming_is_skipped_for_admin_rules(setup):
@@ -226,3 +231,62 @@ def test_upcoming_from_law_mcp_rejects_other_law(monkeypatch):
                                                                 "시행예정": [{"시행일자": "20270101"}], "출처": "x"})
     r = ls.upcoming_from_law_mcp({"name": "특허법"})
     assert r["current"] == {"seq": "279827", "effective_date": "20251111"} and r["upcoming"][0]["시행일자"] == "20270101"
+
+
+@pytest.mark.parametrize("ids", [[], ["unknown"], ["notice", "unknown"]])
+def test_unknown_selection_is_rejected_before_check_or_write(setup, ids):
+    old = setup.read_bytes()
+
+    def unexpected(_):
+        pytest.fail("잘못된 ID로 원문 조회를 시작하면 안 됨")
+
+    with pytest.raises(ls.LawSourceError, match="점검 ID"):
+        ls.check_sources(ids=ids, fetch=unexpected)
+    with pytest.raises(ls.LawSourceError, match="점검 ID"):
+        ls.update_baseline(ids=ids, fetch=unexpected, path=setup)
+    assert setup.read_bytes() == old
+
+
+@pytest.mark.parametrize("failure", ["body", "upcoming", None])
+def test_mcp_caches_only_complete_checks(law_setup, monkeypatch, failure):
+    saved = []
+
+    def fetch(_):
+        if failure == "body":
+            raise httpx.ConnectError("test")
+        return {"seq": "1", "effective_date": ""}, {"제9조": ART9, "제10조": ART10}
+
+    def upcoming(_):
+        if failure == "upcoming":
+            raise ls.LawSourceError("test")
+        return _upcoming("1")(_)
+
+    real_check = ls.check_sources
+    monkeypatch.setattr(ls, "check_sources", lambda **_: real_check(fetch=fetch, upcoming=upcoming))
+    monkeypatch.setattr(ls.cache, "get", lambda *_args, **_kw: {"summary": "변경 없음"})  # 이전 포맷은 무시
+    monkeypatch.setattr(ls.cache, "put", lambda *args: saved.append(args))
+    result = ls.check_legal_source_updates()
+    assert result["complete"] == (failure is None)
+    assert bool(saved) == (failure is None)
+    if saved:
+        assert saved[0][1].startswith("v2:")
+
+
+def test_cache_key_changes_even_if_baseline_date_stays_the_same(law_setup, monkeypatch):
+    keys = []
+    monkeypatch.setattr(ls.cache, "get", lambda _ns, key, **_kw: keys.append(key) or {"complete": True})
+    ls.check_legal_source_updates()
+    baseline = json.loads(law_setup.read_text())
+    baseline["sources"]["regulation"]["seq"] = "2"
+    law_setup.write_text(json.dumps(baseline))
+    ls.check_legal_source_updates()
+    assert len(set(keys)) == 2
+
+
+@pytest.mark.parametrize("bad", [None, {}, ["bad item"], [{"제개정구분": "일부개정"}]])
+def test_invalid_upcoming_list_is_not_taken_for_empty(monkeypatch, bad):
+    monkeypatch.setattr(ls.law_mcp, "call", lambda *_: {
+        "법령명": "특허법", "현행_시행본": {"mst": "279827"}, "시행예정": bad,
+    })
+    with pytest.raises(ls.LawSourceError, match="응답 형식"):
+        ls.upcoming_from_law_mcp({"name": "특허법"})

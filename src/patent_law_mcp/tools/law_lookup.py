@@ -147,11 +147,32 @@ def _format_mcp_article(data: Dict[str, Any]) -> str:
     return "\n".join(x for x in lines if x.strip())
 
 
+_ARTICLE_HEADER_RE = re.compile(r"^\s*(제\s*\d{1,4}\s*조(?:\s*의\s*\d{1,2})?)(?!\d|\s*의)")
+
+
+def _returned_article_codes(data: Dict[str, Any], text: str) -> List[str]:
+    """법제처의 조문 표기와 본문 머리말을 각각 검증에 사용한다."""
+    identities = []
+    for key in ("조문", "조문번호"):
+        raw = data.get(key)
+        if raw is None or raw == "":
+            continue
+        label = str(raw).strip()
+        branch = str(data.get("조문가지번호") or "").strip()
+        if key == "조문번호" and branch.isdigit() and int(branch) and "의" not in label:
+            label += f"의{branch}"
+        identities.append(label)
+    header = _ARTICLE_HEADER_RE.match(text)
+    if header:
+        identities.append(header[1])
+    return [article_code(label) for label in identities]
+
+
 def _article_via_law_mcp(law_name: str, jo: str) -> Dict[str, Any]:
     no, branch = int(jo[:4]), int(jo[4:])
     label = f"제{no}조" + (f"의{branch}" if branch else "")
     compact_name = re.sub(r"\s+", "", law_name)
-    cache_key = f"mcp:{compact_name}:{jo}"
+    cache_key = f"mcp:v2:{compact_name}:{jo}"  # 조문 번호를 확인하지 않은 이전 캐시는 사용하지 않음
     if hit := cache.get("law", cache_key, ttl_hours=24):
         return hit
     args: Dict[str, Any] = {"law_name": law_name, "no": no}
@@ -172,6 +193,13 @@ def _article_via_law_mcp(law_name: str, jo: str) -> Dict[str, Any]:
     text = _format_mcp_article(data)
     if not text:
         return {"found": False, "error": f"{got_name}에서 {label}를 찾지 못했습니다.", "detail": str(data.get("안내") or "")[:300]}
+    try:
+        returned = _returned_article_codes(data, text)
+    except ValueError:
+        returned = []
+    if not returned or any(code != jo for code in returned):
+        return {"found": False, "source": law_mcp.SOURCE_NAME,
+                "error": f"{got_name} {label}: 응답 조문 번호가 다르거나 확인되지 않아 본문을 제공하지 않습니다."}
     result = {
         "found": True,
         "source": law_mcp.SOURCE_NAME,

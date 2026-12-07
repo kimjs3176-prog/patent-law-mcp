@@ -59,22 +59,26 @@ Result = Tuple[str, str, str, str]  # (시나리오, 단계, 결과, 비고)
 
 async def call(session: ClientSession, tool: str, args: Dict[str, Any]) -> Tuple[bool, Any]:
     res = await session.call_tool(tool, args)
-    text = res.content[0].text if res.content else ""
+    text = next((item.text for item in res.content if item.type == "text"), "")
     try:
         data = json.loads(text)
     except ValueError:
         data = text
+    if not text and isinstance(res.structuredContent, dict):
+        data = res.structuredContent
+        if set(data) == {"result"}:
+            data = data["result"]
     return bool(res.isError), data
 
 
 def network_guard(data: Dict[str, Any]) -> None:
-    attempts = " ".join(a.get("result", "") for a in data.get("attempts", [])) if isinstance(data, dict) else ""
+    attempts = " ".join(str(a.get("result", "")) for a in (data.get("attempts") or []) if isinstance(a, dict))
     if not data.get("found") and ("503" in attempts or "429" in attempts or "접속 실패" in attempts):
         raise Skip(f"일시적 접속 제한/네트워크: {attempts[:80]}")
     if data.get("found") is False and "접속 실패" in str(data.get("error", "")):
         raise Skip(f"일시적 접속 제한/네트워크: {data['error'][:80]}")
-    if data.get("network_error_only"):  # check_legal_source_updates: 원문 접속이 모두 일시적 오류로 실패
-        raise Skip(f"일시적 접속 제한/네트워크: 국가법령정보센터 {data['errors'][0]['error'][:60]}")
+    if data.get("network_error") or data.get("network_error_only"):
+        raise Skip("일시적 접속 제한/네트워크: " + str(data.get("error") or data.get("summary") or "외부 조회 실패")[:80])
 
 
 async def run_steps(session: ClientSession, offline: bool, remote: bool = False) -> List[Result]:
@@ -89,9 +93,13 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
             is_error, data = await call(session, tool, args)
             if network and isinstance(data, dict):
                 network_guard(data)
-            problem = check(is_error, data)
+            if not is_error and not isinstance(data, dict):
+                problem = f"도구 응답 형식 오류: {type(data).__name__}"
+            else:
+                problem = check(is_error, data)
             results.append((scenario, name, "PASS" if problem is None else "FAIL", problem or ""))
-            return data
+            # 후속 단계에는 검사를 통과한 구조화 결과만 넘긴다.
+            return data if problem is None and not is_error and isinstance(data, dict) else None
         except Skip as e:
             results.append((scenario, name, "SKIP", str(e)))
         except Exception as e:  # noqa: BLE001
@@ -262,7 +270,8 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
                lambda e, d: ok(not e and d["patents"][0]["patent_id"] == "A" and d["patents"][0]["category"] == "추가납부기간", str(d)[:160]))
 
     await step(s, "근거 법령 개정 여부 (실데이터)", "check_legal_source_updates", {"refresh": True},
-               lambda e, d: ok(not e and not d["errors"] and d["baseline_verified_on"] and d["summary"] in ("변경 없음", "변경 있음 — 원문 검토 필요")
+               lambda e, d: ok(not e and d.get("complete") is True and d["baseline_verified_on"]
+                               and d["summary"] in ("변경 없음", "변경 있음 — 원문 검토 필요", "시행예정 개정 있음 — 검토 필요")
                                and isinstance(d.get("upcoming_changes"), list),
                                str(d)[:200]), network=True)
 

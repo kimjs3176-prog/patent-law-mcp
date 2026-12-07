@@ -101,7 +101,7 @@ def test_law_article_via_mcp_branch_and_name_mismatch(monkeypatch):
 
 def test_law_article_via_mcp_deleted_and_error(monkeypatch):
     from patent_law_mcp import law_mcp
-    monkeypatch.setattr(law_mcp, "call", lambda tool, args: {**MCP_ARTICLE, "본문": "제99조 삭제 <2014.6.11>", "항": []})
+    monkeypatch.setattr(law_mcp, "call", lambda tool, args: {**MCP_ARTICLE, "조문": "제99조", "본문": "제99조 삭제 <2014.6.11>", "항": []})
     assert get_law_article("특허법", "99")["deleted"] is True
 
     def down(tool, args):
@@ -259,3 +259,27 @@ def test_key_source_local_and_user(monkeypatch):
         assert settings.kipris_key_source == "user" and settings.kipris_api_key == "header-key"
     finally:
         request_kipris_key.reset(token)
+
+
+@pytest.mark.parametrize("body, label, expected", [
+    ("제15조의2(예시) 본문", "제15조의2", True),
+    ("제15조의2(예시) 본문", None, True),
+    ("제15조(예시) 본문", "제15조의2", False),
+    ("제15조의3(예시) 본문", None, False),
+    ("제15조의3(예시) 본문", "제15조의3", False),
+    ("번호 없는 본문", "제15조의2", True),
+    ("번호 없는 본문", None, False),
+])
+def test_law_mcp_checks_branch_and_body_before_caching(monkeypatch, body, label, expected):
+    from patent_law_mcp import cache, law_mcp
+    saved = []
+    monkeypatch.setattr(cache, "get", lambda *a, **kw: None)
+    monkeypatch.setattr(cache, "put", lambda *a: saved.append(a))
+    monkeypatch.setattr(law_mcp, "call", lambda *_: {**MCP_ARTICLE, "조문": label, "본문": body, "항": []})
+    result = get_law_article("특허법", "제15조의2")
+    assert result["found"] is expected
+    assert bool(saved) is expected
+    if expected:
+        assert saved[0][1].startswith("mcp:v2:")
+    else:
+        assert "text" not in result
