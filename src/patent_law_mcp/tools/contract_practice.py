@@ -152,6 +152,14 @@ def design_licensing_terms(
 
     if national and is_exclusive:
         financial["private_contract_exceptions"] = excl["private_contract_exceptions"]
+    warnings: List[str] = []
+    if national:
+        max_years = pm.section("disposal_procedure")["max_contract_years"]
+        if contract_period_years > max_years:
+            warnings.append(
+                f"계약기간 {contract_period_years}년은 {max_years}년 상한을 넘습니다 ({art['contract_term']}). "
+                f"준비기간 1년 이상 또는 존속기간 4년 내 만료 사유가 없으면 {max_years}년 이내로 정하십시오 — plan_national_disposal로 상한일 확인"
+            )
     return {
         "patent_id": patent_id,
         "license_structure": {
@@ -163,6 +171,7 @@ def design_licensing_terms(
         "financial_terms": financial,
         "required_procedures": procedures,
         "mandatory_practice_clauses": clauses,
+        **({"warnings": warnings} if warnings else {}),
         "legal_audit_basis": pm.audit_block("예정가격 산식") if national else pm.audit_block("요율"),
     } | ({"contract_term_rule": f"계약기간 {pm.section('disposal_procedure')['max_contract_years']}년 이내 (준비기간 1년 이상·존속기간 4년 내 만료 시 연장 가능, {art['contract_term']}) — plan_national_disposal로 상한일 계산"} if national else {})
 
@@ -267,8 +276,15 @@ def review_licensing_contract(
         checklist.append(_item(name, "WARNING", "재실시권·양도 제한 조항이 없습니다."))
     elif any(re.search(r"자유롭게|승인\s*없이\s*(?:재실시|양도)(?:권을|를|할)?\s*(?:설정|허락)?\s*할\s*수\s*있", s) for s in hits):
         checklist.append(_item(name, "REVIEW", "승인 없이 재실시·양도를 허용하는 문구가 있습니다.", hits[0]))
+    elif not _hits(hits, r"승인|동의|허락|할\s*수\s*없|하지\s*못|금지|제한"):
+        checklist.append(_item(
+            name, "REVIEW",
+            "재실시·양도 조항은 있으나 특허권자(갑)의 승인·동의를 조건으로 하는 제한 문구를 찾지 못했습니다 "
+            "(실시권의 이전·재실시는 특허권자 동의가 필요함, 특허법 제100조 제3항·제4항, 제102조 제5항).",
+            hits[0],
+        ))
     else:
-        checklist.append(_item(name, "PASS", "재실시권·양도 관련 조항이 있습니다.", hits[0]))
+        checklist.append(_item(name, "PASS", "재실시권·양도 제한 조항이 있습니다.", hits[0]))
 
     name = "계약 기간·실시 범위 명시"
     has_term = _hits(sents, r"(?:계약|실시|유효)\s*기간")

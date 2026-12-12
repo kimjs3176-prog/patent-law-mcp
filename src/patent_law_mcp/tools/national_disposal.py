@@ -465,6 +465,7 @@ def get_trustee_obligations(
         "current_status": (
             f"{last_quarter['quarter']} 실적보고 기한 {last_quarter['due'].isoformat()}"
             + (" — 기한 경과, 제출 여부 확인" if last_quarter["due"] < today else " — 기한 전")
+            + (f". 다음 기한: {upcoming[0]['quarter']} {upcoming[0]['due'].isoformat()}" if upcoming and upcoming[0]["quarter"] != last_quarter["quarter"] else "")
         ),
         "recurring_obligations": [
             f"분기 실적보고서를 다음 달 {day}일까지 지식재산처장에게 제출 ({art['quarterly_report']} 제1항)",
@@ -488,7 +489,11 @@ def get_trustee_obligations(
         result["settlement_due"] = {
             "expired_contracts": [d.isoformat() for d in ended],
             "upcoming_expiries": sorted(d.isoformat() for d in contract_end_dates if d >= today),
-            "action": "만료된 계약은 정산서류를 받아 정산 후 결과 송부" if ended else "만료된 계약 없음",
+            "action": (
+                "만료된 계약은 정산서류를 받아 정산 후 결과 송부"
+                if ended
+                else "만료된 계약 없음" + (" — 만료 예정 계약은 정산서류(매출·실시 실적) 제출을 미리 안내" if any(d >= today for d in contract_end_dates) else "")
+            ),
         }
     if organization_change_date:
         result["change_notice_due"] = {

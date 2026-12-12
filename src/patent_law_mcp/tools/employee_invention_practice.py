@@ -272,7 +272,12 @@ def calculate_disposal_compensation(
         if payout == 0:
             row["estimated_tax_krw"] = 0
             row["tax_note"] = "지급액 없음"
-        row["net_payout_krw"] = payout - (row["estimated_tax_krw"] or 0)
+        if row["estimated_tax_krw"] is None:
+            # 세액을 추정하지 못하면 세후 금액을 지급총액과 같게 보여 주지 않는다
+            row["net_payout_krw"] = None
+            row["net_payout_note"] = f"세후 금액 미산정 — 과세분 {taxable:,}원의 원천징수 후 확정"
+        else:
+            row["net_payout_krw"] = payout - row["estimated_tax_krw"]
         table.append(row)
 
     return {
