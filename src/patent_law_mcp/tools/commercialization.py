@@ -19,7 +19,7 @@ _FOOD_CLASSES = {"A01", "A21", "A22", "A23", "A24", "A47"}
 
 
 class ChecklistHit(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     id: Annotated[str, Field(description="체크리스트 항목 ID (예: T-A1, M5, B2)")]
     evidence: Annotated[str, Field(min_length=1, description="원문에서 이 항목을 뒷받침하는 문장·청구항 발췌 (그대로 인용)")]
 
@@ -240,6 +240,7 @@ def evaluate_patent_commercialization(
 
     result = {
         "mode": "평가 결과",
+        "evidence_status": "입력 인용문 원문 대조 전" if checked_items else "직접 인용 근거 없음",
         "patent_id": patent_id,
         "title": title or "",
         "total_score": total,

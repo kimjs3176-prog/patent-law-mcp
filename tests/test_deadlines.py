@@ -92,3 +92,17 @@ def test_rights_status_uses_verified_fetch(fake_http):
     assert "registration_date" in r["annuity"]["note"]
     r = check_patent_rights_status("10-1070281", registration_date=date(2011, 10, 6), paid_through_year=15, as_of=date(2026, 11, 8))
     assert r["annuity"]["schedule"][0]["year"] == 16
+
+
+def test_conflicting_registration_dates_stop_calculation(monkeypatch):
+    monkeypatch.setattr("patent_law_mcp.tools.kipris_connector.fetch_patent_smart", lambda *_: {
+        "found": True, "register_date": "20230101", "application_date": "20220101",
+    })
+    r = check_patent_rights_status("10-1070281", registration_date=date(2023, 1, 2), paid_through_year=3)
+    assert r["decision"] == "판단보류" and "schedule" not in r["annuity"]
+    assert all(day in r["warnings"][0] for day in ("2023-01-01", "2023-01-02"))
+
+
+def test_expiry_takes_priority_over_historical_arrears():
+    r = calculate_annuity_schedule(date(2023, 1, 10), date(2006, 7, 1), 3, as_of=date(2026, 12, 14))
+    assert r["status"].startswith("존속기간 만료") and not r["schedule"]

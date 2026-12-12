@@ -224,12 +224,15 @@ class PolicyManager:
         notes = self.verification_notes
         if topics:
             notes = [n for n in notes if any(t in n for t in topics)]
+        verified = _baseline_verified_on()
         return {
             "profile": self.profile,
             "notice": self.audit_trail_basis,
             "parent_regulation": self.metadata["parent_regulation"],
             "policy_file": self.path.name,
-            "source_text_verified_on": _baseline_verified_on(),
+            "source_text_verified_on": verified,
+            "verification_status": "기준선 대조일 있음" if verified else "기준선 대조일 미확인",
+            "latest_check": "이 계산에서는 개정 여부를 실시간 조회하지 않았습니다.",
             "unverified_items": notes,
         }
 

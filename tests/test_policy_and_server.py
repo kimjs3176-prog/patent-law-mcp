@@ -138,7 +138,7 @@ def test_institution_disclosure_follows_amended_succession_rule():
 
 def test_env_profile_switch_keeps_national_only_tools_national(monkeypatch):
     monkeypatch.setenv("PATENT_LAW_MCP_PROFILE", "public_research")
-    assert evaluate_unutilized_free_license(5)["eligible_for_free_license"] is True
+    assert evaluate_unutilized_free_license(5, has_prior_license=False, has_joint_patentee=False)["eligible_for_free_license"] is True
     assert design_licensing_terms("x", "exclusive")["legal_audit_basis"]["profile"] == "public_research"
 
 

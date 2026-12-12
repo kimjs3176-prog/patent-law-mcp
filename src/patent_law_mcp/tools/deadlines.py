@@ -202,12 +202,15 @@ def calculate_annuity_schedule(
         })
         year += 1
 
-    if not schedule:
+    if today > expiry:
+        schedule = []
+        status = f"존속기간 만료 — 계산상 만료일 {expiry.isoformat()}. 실제 권리 이력은 등록원부로 확인하십시오."
+    elif not schedule:
         status = "더 낼 연차료 없음 (존속기간 만료까지 납부 완료)"
     else:
         nxt = schedule[0]
         if today <= date.fromisoformat(nxt["due_date_if_holiday_shifted"]):
-            status = f"정상 — 다음 납부: {nxt['year']}년차분, 기한 {nxt['due_date']}"
+            status = f"정상 — 다음 납부: {nxt['year']}년차분, 기한 {nxt['due_date_if_holiday_shifted']}"
         elif today <= date.fromisoformat(nxt["late_payment_until"]):
             status = f"추가납부기간 — {nxt['year']}년차분을 {nxt['late_payment_until']}까지 가산금과 함께 납부해야 함 ({a['late_article']})"
         elif today <= date.fromisoformat(nxt["restoration_until"]):
@@ -279,7 +282,9 @@ def check_portfolio_annuities(
             "patent_id": p.patent_id,
             "category": category,
             "next_year": nxt["year"] if nxt else None,
-            "due_date": nxt["due_date"] if nxt else None,
+            "original_due_date": nxt["due_date"] if nxt else None,
+            "due_date": nxt["due_date_if_holiday_shifted"] if nxt else None,
+            "restoration_until": nxt["restoration_until"] if nxt else None,
             "late_payment_until": nxt["late_payment_until"] if nxt else None,
             "expiry_date": r["expiry_date"],
             "status": r["status"],
@@ -338,7 +343,8 @@ def check_patent_rights_status(
         return date(int(digits[:4]), int(digits[4:6]), int(digits[6:8])) if len(digits) >= 8 else None
 
     app_date = parse(patent.get("application_date", ""))
-    reg_date = registration_date or parse(patent.get("register_date", ""))
+    fetched_date = parse(patent.get("register_date", ""))
+    reg_date = registration_date or fetched_date
     result: Dict[str, Any] = {
         "patent": {k: patent.get(k) for k in ("title", "applicant", "application_number", "register_number", "source")},
         "reported_status": patent.get("register_status") or "미확인",
@@ -349,8 +355,15 @@ def check_patent_rights_status(
     else:
         result["term"] = {"error": "출원일을 확인하지 못해 존속기간을 계산하지 않았습니다."}
 
-    if app_date and reg_date and paid_through_year is not None:
+    if registration_date and fetched_date and registration_date != fetched_date:
+        conflict = f"설정등록일 불일치(입력 {registration_date}, 조회 {fetched_date}). 등록원부 대조 후 다시 계산하십시오."
+        result["warnings"] = [conflict]
+        result["decision"] = "판단보류"
+        result["annuity"] = {"error": conflict}
+    elif app_date and reg_date and paid_through_year is not None:
         result["annuity"] = calculate_annuity_schedule(reg_date, app_date, paid_through_year, as_of=as_of)
+    elif paid_through_year is not None and not app_date:
+        result["annuity"] = {"error": "출원일 미확인으로 연차료 계산을 보류합니다."}
     elif paid_through_year is not None and not reg_date:
         result["annuity"] = {"error": "설정등록일(registration_date)을 입력하십시오. Google Patents의 'granted' 일자는 등록공고일일 수 있습니다."}
     else:
