@@ -160,7 +160,7 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
 
     # 4. 국유특허 처분
     s = "4. 국유특허 처분"
-    await step(s, "미활용 특허 무상실시", "evaluate_unutilized_free_license", {"registration_years_elapsed": 4, "applicant_scale": "sme"},
+    await step(s, "미활용 특허 무상실시", "evaluate_unutilized_free_license", {"registration_years_elapsed": 4, "applicant_scale": "sme", "has_prior_license": False, "has_joint_patentee": False},
                lambda e, d: ok(not e and d["eligible_for_free_license"] and "2%로" in d["subsequent_terms"]["sme_preferential_rate"], str(d)[:120]))
     await step(s, "전용실시 갱신 (제5호 사유)", "evaluate_exclusive_renewal",
                {"cumulative_commercial_revenue_krw": 10, "cumulative_investment_krw": 5, "expiry_days_remaining": 40, "inventor_info_unavailable": True},

@@ -95,7 +95,7 @@ def test_review_amount_below_minimum_fails():
 # ---------------------------------------------------------------- 무상실시·갱신
 def test_free_license_joint_owner_and_sme_rate():
     # 고시 제3조 제2항은 신청자 규모를 제한하지 않음, 제4조 제4항 공동권리자 동의서, 제7조 기본율 2%로
-    r = evaluate_unutilized_free_license(5, "large", has_joint_patentee=True)
+    r = evaluate_unutilized_free_license(5, "large", has_prior_license=False, has_joint_patentee=True, joint_consent=True)
     assert r["eligible_for_free_license"] is True
     assert len(r["cautions"]) == 1 and "고시 제4조 제4항" in r["cautions"][0]
     sme = evaluate_unutilized_free_license(5, "sme")
