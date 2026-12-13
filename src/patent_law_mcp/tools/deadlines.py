@@ -159,6 +159,33 @@ def _anniversary(reg: date, years: int) -> date:
     return _add_months(reg, years * 12)
 
 
+def _restoration_forecast(
+    a: Dict[str, Any], late_end: date, supplementation_end: Optional[date],
+    supplementation_unknown: bool, extra: frozenset,
+) -> Dict[str, Any]:
+    """Choose the applicable law by period expiry, not query or filing date."""
+    base = max(late_end, supplementation_end) if supplementation_end else late_end
+    if supplementation_unknown:
+        return {
+            "restoration_regime": "undetermined",
+            "restoration_base_date": None,
+            "restoration_nominal_end": None,
+            "restoration_until": None,
+            "restoration_holiday_shifts": [],
+        }
+    amended = base >= date.fromisoformat(a["amended_restoration"]["effective_date"])
+    months = a["amended_restoration"]["months"] if amended else a["restoration_months"]
+    nominal = period_end(base, months=months)
+    adjusted = adjust_for_holidays(nominal, extra)
+    return {
+        "restoration_regime": "amended" if amended else "legacy",
+        "restoration_base_date": base.isoformat(),
+        "restoration_nominal_end": nominal.isoformat(),
+        "restoration_until": adjusted["date"].isoformat(),
+        "restoration_holiday_shifts": adjusted["skipped"],
+    }
+
+
 def calculate_annuity_schedule(
     registration_date: date,
     application_date: date,
@@ -167,6 +194,10 @@ def calculate_annuity_schedule(
     extension_days: Annotated[int, Field(ge=0, le=3650)] = 0,
     as_of: Optional[date] = None,
     upcoming: Annotated[int, Field(ge=1, le=20)] = 5,
+    additional_payment_expiry: Optional[date] = None,
+    supplementation_expiry: Optional[date] = None,
+    supplementation_required: bool = False,
+    extra_holidays: Optional[List[date]] = None,
 ) -> Dict[str, Any]:
     """설정등록일 기준 연차료(4년차 이후) 납부기한, 추가납부기간, 회복 신청 가능기간과 현재 상태를 계산합니다.
 
@@ -178,12 +209,18 @@ def calculate_annuity_schedule(
         extension_days: 존속기간 연장 일수
         as_of: 기준일 (비우면 오늘)
         upcoming: 표시할 향후 납부 연차 수
+        additional_payment_expiry: 첫 미납 연차에 대해 통지서 등으로 확인한 실제 추가납부기간 만료일
+        supplementation_expiry: 첫 미납 연차에 대해 통지서 등으로 확인한 실제 보전기간 만료일
+        supplementation_required: 보전명령이 있거나 배제할 수 없는데 만료일을 모르면 true (회복 기한 판단 보류)
+        extra_holidays: 계산 기한에만 적용할 추가 지정 휴일 (공식 만료일 입력은 그대로 사용)
     """
     if registration_date < application_date:
         raise ValueError("설정등록일이 출원일보다 빠를 수 없습니다.")
     a = _rules()["annuity"]
     today = as_of or date.today()
     expiry = _term_end(application_date, right_type, extension_days)
+    extra = frozenset(extra_holidays or [])
+    reform = a["amended_restoration"]
 
     schedule = []
     year = paid_through_year + 1
@@ -191,14 +228,27 @@ def calculate_annuity_schedule(
         due = _anniversary(registration_date, year - 1)
         if due > expiry:
             break
-        # 추가납부기간 만료일(공휴일 반영)부터 회복 신청 기간을 센다
-        late_end = adjust_for_holidays(period_end(due, months=a["late_payment_months"]))["date"]
+        first = not schedule
+        due_adjusted = adjust_for_holidays(due, extra)["date"]
+        official_late = additional_payment_expiry if first else None
+        supplementation_end = supplementation_expiry if first else None
+        if official_late is not None and official_late <= due_adjusted:
+            raise ValueError("확인한 추가납부기간 만료일은 납부기한보다 늦어야 합니다.")
+        if supplementation_end is not None and supplementation_end < due:
+            raise ValueError("확인한 보전기간 만료일은 해당 연차의 명목 납부기한보다 빠를 수 없습니다.")
+        late_end = official_late or adjust_for_holidays(
+            period_end(due, months=a["late_payment_months"]), extra
+        )["date"]
         schedule.append({
             "year": year,
             "due_date": due.isoformat(),
-            "due_date_if_holiday_shifted": adjust_for_holidays(due)["date"].isoformat(),
+            "due_date_if_holiday_shifted": due_adjusted.isoformat(),
             "late_payment_until": late_end.isoformat(),
-            "restoration_until": period_end(late_end, months=a["restoration_months"]).isoformat(),
+            "late_payment_expiry_source": "confirmed_input" if official_late is not None else "projection",
+            "supplementation_until": supplementation_end.isoformat() if supplementation_end else None,
+            **_restoration_forecast(
+                a, late_end, supplementation_end, first and supplementation_required and supplementation_end is None, extra
+            ),
         })
         year += 1
 
@@ -213,13 +263,42 @@ def calculate_annuity_schedule(
             status = f"정상 — 다음 납부: {nxt['year']}년차분, 기한 {nxt['due_date_if_holiday_shifted']}"
         elif today <= date.fromisoformat(nxt["late_payment_until"]):
             status = f"추가납부기간 — {nxt['year']}년차분을 {nxt['late_payment_until']}까지 가산금과 함께 납부해야 함 ({a['late_article']})"
+        elif nxt["restoration_regime"] == "undetermined":
+            status = "회복 기한 판단 보류 — 실제 보전기간 만료일을 통지서에서 확인하십시오."
+        elif nxt["supplementation_until"] and today <= date.fromisoformat(nxt["supplementation_until"]):
+            status = f"보전기간 — 확인한 보전기간 만료일: {nxt['supplementation_until']}"
         elif today <= date.fromisoformat(nxt["restoration_until"]):
-            status = (
-                f"추가납부기간 경과 — {nxt['restoration_until']}까지 특허료의 2배를 내고 회복 신청 가능 "
-                f"({a['restoration_article']} 제3항)"
-            )
+            if nxt["restoration_regime"] == "amended":
+                status = (
+                    f"추가납부기간 경과 — {nxt['restoration_until']}까지 회복 신청 검토 "
+                    f"({a['restoration_article']} 제1항, 고의 미납·미보전 제외). "
+                    "총리령상 금액 및 신청 절차는 최신 원문을 확인하십시오."
+                )
+            else:
+                status = (
+                    f"추가납부기간 경과 — {nxt['restoration_until']}까지 특허료의 2배를 내고 회복 신청 가능 "
+                    f"({a['restoration_article']} 구법 제3항)"
+                )
+        elif nxt["restoration_regime"] == "legacy" and today <= adjust_for_holidays(
+            period_end(date.fromisoformat(nxt["restoration_base_date"]), months=12), extra
+        )["date"]:
+            status = "구법상 정당한 사유 회복 검토 — 사유 소멸일과 2개월·1년 한도를 확인하십시오."
         else:
             status = "연차료 미납으로 소멸했을 가능성이 큼 — 등록원부로 확인하십시오"
+
+    regimes = {row["restoration_regime"] for row in schedule}
+    restoration_rules = [
+        f"법률 제21955호 부칙 제2조: {reform['effective_date']}부터 적용 여부는 추가납부·보전기간의 실제 만료일로 판단합니다 (신청일 기준 아님)."
+    ]
+    if "legacy" in regimes:
+        restoration_rules += [
+            f"종전 규정: 적용되는 추가납부·보전기간 만료일부터 {a['restoration_months']}개월 이내 특허료 2배 납부 후 회복 신청 ({a['restoration_article']} 구법 제3항).",
+            f"종전 규정의 정당한 사유 경로: 사유 소멸일부터 2개월 및 추가납부·보전기간 중 늦은 만료일부터 1년 한도 ({a['restoration_article']} 구법 제1항).",
+        ]
+    if "amended" in regimes:
+        restoration_rules.append(
+            f"개정 규정: 늦은 적용 만료일부터 1년 이내, 고의 미납·미보전은 제외 ({a['restoration_article']} 제1항). 총리령상 금액·절차 미확인."
+        )
 
     return {
         "registration_date": registration_date.isoformat(),
@@ -228,13 +307,11 @@ def calculate_annuity_schedule(
         "status_as_of": today.isoformat(),
         "status": status,
         "schedule": schedule,
-        "basis": f"{a['due_article']} (4년차부터 매년 설정등록일 해당일 기준 납부), {a['late_article']} (6개월 추가납부, 특허료의 2배 범위 가산)",
-        "restoration_rules": [
-            f"추가납부기간 만료일부터 {a['restoration_months']}개월 이내 특허료의 2배를 내고 회복 신청 ({a['restoration_article']} 제3항)",
-            f"정당한 사유로 못 낸 경우 그 사유가 소멸한 날부터 2개월 이내 납부 가능, 추가납부기간 만료일부터 1년 한도 ({a['restoration_article']} 제1항)",
-        ],
+        "basis": f"{a['due_article']} (4년차부터 연차료), {a['late_article']} (6개월 추가납부), {a['restoration_article']}",
+        "restoration_rules": restoration_rules,
+        "restoration_source_url": reform["official_source"],
         "unverified_items": [n for n in _rules()["verification_notes"] if "연차료" in n],
-        "note": "납부 금액은 계산하지 않습니다 (특허료 등의 징수규칙 확인). 실제 납부 이력은 등록원부로 확인하십시오.",
+        "note": "입력하지 않은 추가납부기간은 계산값이고 보전명령이 없다고 가정합니다. 실제 만료일·납부 이력·소멸 여부와 적용 금액은 통지서·등록원부 및 최신 총리령으로 확인하십시오.",
     }
 
 
@@ -245,6 +322,9 @@ class PortfolioPatent(BaseModel):
     paid_through_year: int = Field(3, ge=3, le=30, description="납부를 마친 마지막 연차")
     right_type: RightType = Field("patent", description="patent 또는 utility_model")
     extension_days: int = Field(0, ge=0, le=3650, description="존속기간 연장 일수")
+    additional_payment_expiry: Optional[date] = Field(None, description="첫 미납 연차의 확인된 추가납부기간 만료일")
+    supplementation_expiry: Optional[date] = Field(None, description="첫 미납 연차의 확인된 보전기간 만료일")
+    supplementation_required: bool = Field(False, description="보전기간이 적용될 수 있는데 만료일을 모르면 true")
 
 
 def check_portfolio_annuities(
@@ -264,7 +344,10 @@ def check_portfolio_annuities(
     for p in patents:
         p = p if isinstance(p, PortfolioPatent) else PortfolioPatent.model_validate(p)
         r = calculate_annuity_schedule(
-            p.registration_date, p.application_date, p.paid_through_year, p.right_type, p.extension_days, as_of=today, upcoming=1
+            p.registration_date, p.application_date, p.paid_through_year, p.right_type, p.extension_days, as_of=today, upcoming=1,
+            additional_payment_expiry=p.additional_payment_expiry,
+            supplementation_expiry=p.supplementation_expiry,
+            supplementation_required=p.supplementation_required,
         )
         nxt = r["schedule"][0] if r["schedule"] else None
         if nxt is None:
@@ -274,8 +357,12 @@ def check_portfolio_annuities(
             category = "임박" if days <= alert_days else "정상"
         elif r["status"].startswith("추가납부기간 —"):
             category = "추가납부기간"
+        elif r["status"].startswith("보전기간 —"):
+            category = "보전기간"
+        elif r["status"].startswith(("회복 기한 판단 보류", "구법상 정당한 사유")):
+            category = "회복 기한 검토"
         elif r["status"].startswith("추가납부기간 경과"):
-            category = "회복 신청 가능"
+            category = "회복 신청 검토" if nxt["restoration_regime"] == "amended" else "회복 신청 가능"
         else:
             category = "소멸 추정"
         rows.append({
@@ -285,11 +372,16 @@ def check_portfolio_annuities(
             "original_due_date": nxt["due_date"] if nxt else None,
             "due_date": nxt["due_date_if_holiday_shifted"] if nxt else None,
             "restoration_until": nxt["restoration_until"] if nxt else None,
+            "restoration_regime": nxt["restoration_regime"] if nxt else None,
+            "supplementation_until": nxt["supplementation_until"] if nxt else None,
             "late_payment_until": nxt["late_payment_until"] if nxt else None,
             "expiry_date": r["expiry_date"],
             "status": r["status"],
         })
-    order = {"소멸 추정": 0, "회복 신청 가능": 1, "추가납부기간": 2, "임박": 3, "정상": 4, "납부 완료": 5, "존속기간 만료": 6}
+    order = {
+        "소멸 추정": 0, "회복 기한 검토": 1, "회복 신청 가능": 1, "회복 신청 검토": 1,
+        "추가납부기간": 2, "보전기간": 2, "임박": 3, "정상": 4, "납부 완료": 5, "존속기간 만료": 6,
+    }
     rows.sort(key=lambda x: (order[x["category"]], x["due_date"] or "9999"))
     counts: Dict[str, int] = {}
     for row in rows:
@@ -309,6 +401,9 @@ def check_patent_rights_status(
     registration_date: Optional[date] = None,
     paid_through_year: Annotated[Optional[int], Field(ge=3, le=30)] = None,
     as_of: Optional[date] = None,
+    additional_payment_expiry: Optional[date] = None,
+    supplementation_expiry: Optional[date] = None,
+    supplementation_required: bool = False,
 ) -> Dict[str, Any]:
     """특허번호로 서지·상태를 조회(번호 검증)한 뒤 존속기간 만료일과, 설정등록일·납부 연차를 주면 연차료 상태까지 정리합니다.
 
@@ -318,6 +413,9 @@ def check_patent_rights_status(
         registration_date: 설정등록일 (KIPRIS 조회 결과에 있으면 생략 가능)
         paid_through_year: 납부를 마친 마지막 연차 (주면 연차료 상태 계산)
         as_of: 기준일 (비우면 오늘)
+        additional_payment_expiry: 첫 미납 연차의 실제 추가납부기간 만료일
+        supplementation_expiry: 첫 미납 연차의 실제 보전기간 만료일
+        supplementation_required: 보전기간이 적용될 수 있는데 만료일을 모르면 true
     """
     from patent_law_mcp.tools.kipris_connector import fetch_patent_smart
 
@@ -361,7 +459,11 @@ def check_patent_rights_status(
         result["decision"] = "판단보류"
         result["annuity"] = {"error": conflict}
     elif app_date and reg_date and paid_through_year is not None:
-        result["annuity"] = calculate_annuity_schedule(reg_date, app_date, paid_through_year, as_of=as_of)
+        result["annuity"] = calculate_annuity_schedule(
+            reg_date, app_date, paid_through_year, as_of=as_of,
+            additional_payment_expiry=additional_payment_expiry, supplementation_expiry=supplementation_expiry,
+            supplementation_required=supplementation_required,
+        )
     elif paid_through_year is not None and not app_date:
         result["annuity"] = {"error": "출원일 미확인으로 연차료 계산을 보류합니다."}
     elif paid_through_year is not None and not reg_date:
