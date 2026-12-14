@@ -3,8 +3,8 @@
  "sources": {
   "regulation": {
    "name": "국가공무원 등 직무발명의 처분ㆍ관리 및 보상 등에 관한 규정",
-   "seq": "277527",
-   "effective_date": "20251001",
+   "seq": "292495",
+   "effective_date": "20261208",
    "articles": {
     "제2조": {
      "sha256": "609bf7a53075aa3d",
@@ -279,8 +279,8 @@
   },
   "invention_promotion_decree": {
    "name": "발명진흥법 시행령",
-   "seq": "288457",
-   "effective_date": "20260807",
+   "seq": "292503",
+   "effective_date": "20261208",
    "articles": {
     "제7조": {
      "sha256": "c68ff408e185326d",
