@@ -237,17 +237,23 @@ def check_sources(
     sources = _select_sources(ids)
     baseline = load_baseline()
     results, partial, errors, upcoming_changes, upcoming_errors = [], [], [], [], []
+    upcoming_failed: List[Dict[str, Any]] = []
+
+    def record_upcoming(s: Dict[str, Any], info: Dict[str, Any]) -> None:
+        if info["upcoming"]:
+            upcoming_changes.append({"id": s["id"], "name": s["name"], "scheduled": info["upcoming"],
+                                     "detail": info.get("detail") or {}, "url": info.get("url", "")})
+
     for s in sources:
         base = baseline["sources"].get(s["id"])
         info = None
         if upcoming and s["kind"] == "law":
             try:
                 info = upcoming(s)
-                if info["upcoming"]:
-                    upcoming_changes.append({"id": s["id"], "name": s["name"], "scheduled": info["upcoming"],
-                                             "detail": info.get("detail") or {}, "url": info.get("url", "")})
+                record_upcoming(s, info)
             except Exception as e:  # noqa: BLE001 — 시행예정 확인 실패는 본 점검을 막지 않음
                 upcoming_errors.append({"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:200]})
+                upcoming_failed.append(s)
                 info = None
         try:
             version, articles = fetch(s)
@@ -261,6 +267,26 @@ def check_sources(
                 errors.append(details)
             continue
         results.append(compare_source(s, base, version, articles))
+    # 시행예정 조회가 일시 장애(DNS 이름 해석 실패 등)로 실패한 법령은 전체 점검을 마친 뒤 한 번 더
+    # 시도합니다. 점검에 걸린 시간만큼 간격이 벌어져 짧은 장애는 회복된 뒤 다시 확인할 수 있습니다.
+    # 재시도까지 실패하면 미확인으로 남겨 지금처럼 점검 불완전으로 표시합니다.
+    for s in upcoming_failed:
+        try:
+            info = upcoming(s)  # type: ignore[misc] — upcoming_failed는 upcoming이 있을 때만 채워짐
+        except Exception as e:  # noqa: BLE001
+            for err in upcoming_errors:
+                if err["id"] == s["id"]:
+                    err["error"] = f"{type(e).__name__}: {e}"[:200]
+            continue
+        upcoming_errors = [err for err in upcoming_errors if err["id"] != s["id"]]
+        record_upcoming(s, info)
+        # 원문까지 못 받아 오류로 남은 법령은 회복된 조회로 현행 버전 대조라도 합니다.
+        current = info.get("current") or {}
+        failed = next((e for e in errors if e["id"] == s["id"]), None)
+        if failed is not None and current.get("seq"):
+            errors.remove(failed)
+            base = baseline["sources"].get(s["id"])
+            partial.append({**_version_only_result(s, base, current), "error": failed["error"]})
     changed = [r for r in results if r["status"] != "변경 없음"] + [r for r in partial if r["version_changed"]]
     complete = not (errors or partial or upcoming_errors)
     network_only = bool(errors) and not (results or partial) and all(e["transient"] for e in errors)
