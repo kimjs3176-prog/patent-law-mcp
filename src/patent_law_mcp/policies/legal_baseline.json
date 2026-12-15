@@ -291,8 +291,8 @@
   },
   "income_tax_decree": {
    "name": "소득세법 시행령",
-   "seq": "290841",
-   "effective_date": "20261001",
+   "seq": "292131",
+   "effective_date": "20261203",
    "articles": {
     "제17조의3": {
      "sha256": "fadf4b2f5551ff4f",
