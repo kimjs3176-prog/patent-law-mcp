@@ -54,3 +54,7 @@ annuity:
   due_article: "특허법 제79조"
   late_article: "특허법 제81조"
   restoration_article: "특허법 제81조의3"
+  amended_restoration:
+    effective_date: "2027-03-16"   # 법률 제21955호 부칙 제1조·제2조
+    months: 12                    # 개정 제81조의3 제1항: 늦은 적용 만료일부터 1년
+    official_source: "https://law.go.kr/LSW/lsRvsDocListP.do?chrClsCd=010202&lsId=001455&lsRvsGubun=all"

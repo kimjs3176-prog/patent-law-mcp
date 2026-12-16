@@ -12,13 +12,15 @@
 
 import calendar
 from datetime import date, timedelta
-from statistics import mean
+from fractions import Fraction
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from pydantic import Field
 
 from patent_law_mcp.policies.policy_manager import PolicyManager, policy_for, policy_manager
-from patent_law_mcp.tools.employee_invention_practice import InventorShare, ReductionGround, apply_compensation_reduction
+from patent_law_mcp.tools.employee_invention_practice import (
+    InventorShare, ReductionGround, apply_compensation_reduction, allocate_pool, share_percent, validate_shares,
+)
 
 
 def _national() -> PolicyManager:
@@ -89,23 +91,31 @@ def calculate_royalty_estimate(
     else:
         allowed = lo - 1e-9 <= base_rate <= hi + 1e-9 or (sme_relicense_after_free_license and abs(base_rate - sme_rate) < 1e-9)
         if not allowed:
-            raise ValueError(f"기본율은 {lo:.0%} 이상 {hi:.0%} 이하로 정할 수 있습니다 ({art['royalty_estimation']} 제3항 제4호). 입력: {base_rate:.2%}")
+            raise ValueError(f"기본율은 {lo:.0%} 이상 {hi:.0%} 이하로 정할 수 있습니다 ({art['royalty_estimation']} 제3항 제4호). 입력: {share_percent(base_rate)}")
         rate = base_rate
-        rate_note = f"입력 기본율 {base_rate:.2%} — 실용적 가치·산업상 이용가능성 등 조정 근거를 기록하십시오 ({art['royalty_estimation']} 제3항 제4호 단서)"
+        rate_note = f"입력 기본율 {share_percent(base_rate)} — 실용적 가치·산업상 이용가능성 등 조정 근거를 기록하십시오 ({art['royalty_estimation']} 제3항 제4호 단서)"
 
-    unit_price = mean(annual_factory_prices_krw)
-    unit_royalty = unit_price * share_rate * rate
+    price_sum = sum(annual_factory_prices_krw)
+    count = len(annual_factory_prices_krw)
+    unit_price = Fraction(price_sum, count)
+    price_text = f"{price_sum // count:,}원" if price_sum % count == 0 else f"({price_sum:,}원 ÷ {count})"
+    unit_royalty = unit_price * Fraction(str(share_rate)) * Fraction(str(rate))
+    rate_text = share_percent(rate)
+    factors = f"{price_text} × {share_rate} × {rate_text}"
     result: Dict[str, Any] = {
         "purpose": "매각 예정가격" if purpose == "sale" else "실시료 예정가격",
         "inputs": {
-            "unit_price_krw": round(unit_price),
+            "unit_price_krw": int(unit_price) if unit_price.denominator == 1 else float(unit_price),
+            "factory_price_sum_krw": price_sum,
+            "years_priced": count,
             "unit_price_basis": f"연도별 공장도가격 {len(annual_factory_prices_krw)}개 평균",
             "share_rate": share_rate,
             "base_rate": rate,
             "base_rate_basis": rate_note,
         },
         "unit_royalty_krw": round(unit_royalty),
-        "unit_formula": f"{round(unit_price):,}원 × 점유율 {share_rate:g} × 기본율 {rate:.2%} = {round(unit_royalty):,}원/개",
+        "unit_formula": f"{factors} ≈ {round(unit_royalty):,}원/개",
+        "rounding": "단위액과 총액은 각각 원 단위 반올림(정확히 절반이면 짝수). 총액은 반올림 전 단위액으로 계산합니다.",
     }
     warnings: List[str] = []
 
@@ -113,11 +123,11 @@ def calculate_royalty_estimate(
         if len(annual_factory_prices_krw) not in (1, len(annual_sales_quantities)):
             raise ValueError("연도별 공장도가격과 판매예정수량의 연도 수가 다릅니다 (가격을 1개만 주면 전 기간 동일 가격으로 계산).")
         total_qty = sum(annual_sales_quantities)
-        total = round(total_qty * unit_price * share_rate * rate)
+        total = round(total_qty * unit_royalty)
         result.update({
             "total_sales_quantity": total_qty,
             "estimated_price_krw": total,
-            "formula": f"총판매예정수량 {total_qty:,}개 × {round(unit_price):,}원 × {share_rate:g} × {rate:.2%} = {total:,}원",
+            "formula": f"총판매예정수량 {total_qty:,}개 × {factors} ≈ {total:,}원",
             "basis": (
                 f"{art['sale_price_basis']} 제1호 — 존속기간 실시료 추정총액 (제2항·제3항 산식으로 추정)"
                 if purpose == "sale"
@@ -201,9 +211,7 @@ def calculate_registration_compensation(
     if right_type not in _RIGHT_LABEL:
         raise ValueError(f"right_type은 {', '.join(_RIGHT_LABEL)} 중 하나여야 합니다.")
     shares = [s if isinstance(s, InventorShare) else InventorShare.model_validate(s) for s in inventor_shares]
-    total_share = sum(s.share_rate for s in shares)
-    if abs(total_share - 1.0) > 0.001:
-        raise ValueError(f"지분 합계가 100%가 아닙니다 (현재 {total_share * 100:.1f}%).")
+    validate_shares(shares)
     per_right = pm.section("registration_compensation")[right_type]
     base = {
         "right_type": _RIGHT_LABEL[right_type],
@@ -218,9 +226,8 @@ def calculate_registration_compensation(
     reduce_ratio, reduction = apply_compensation_reduction(pm, reduction_ground, withhold_all)
     if reduction:
         reduction["before_reduction_krw"] = pool
-        pool = int(pool * reduce_ratio)
-    payouts = [int(pool * s.share_rate) for s in shares]
-    payouts[max(range(len(shares)), key=lambda i: shares[i].share_rate)] += pool - sum(payouts)
+        pool = int(pool * Fraction(str(reduce_ratio)))
+    payouts = allocate_pool(pool, shares)
     return {
         **base,
         "payable": pool > 0,
@@ -228,7 +235,7 @@ def calculate_registration_compensation(
         "total_compensation_krw": pool,
         **({"reduction": reduction} if reduction else {}),
         "payment_table": [
-            {"inventor_name": s.name, "share_rate": f"{s.share_rate * 100:.1f}%", "compensation_krw": p} for s, p in zip(shares, payouts)
+            {"inventor_name": s.name, "share_rate": share_percent(s.share_rate), "compensation_krw": p} for s, p in zip(shares, payouts)
         ],
         "checklist": [
             f"감액기준(별표 1) 해당 여부 확인 — 통지 전 자기 명의 출원·이전(전액 미지급), 미신고 출원·이전(전액 미지급 또는 50%), 비밀유지 위반(50%) ({art['compensation_reduction']})",

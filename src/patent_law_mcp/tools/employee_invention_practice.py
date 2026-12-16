@@ -7,6 +7,8 @@
 - evaluate_exclusive_renewal: 전용실시계약 갱신 검토
 """
 
+from fractions import Fraction
+from decimal import Decimal
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
@@ -168,6 +170,26 @@ class InventorShare(BaseModel):
     )
 
 
+def validate_shares(shares: List[InventorShare]) -> None:
+    total = sum(Fraction(str(s.share_rate)) for s in shares)
+    # 1/3씩 3명 등 이진 부동소수점의 표현 오차만 허용한다.
+    if abs(total - 1) > Fraction(1, 10**15):
+        raise ValueError(f"지분 합계가 100%가 아닙니다 (현재 {float(total * 100):.15g}%). 지분 합의서를 확인하십시오.")
+
+
+def allocate_pool(pool: int, shares: List[InventorShare]) -> List[int]:
+    # 합계 검증 후 원 미만 절사 잔액만 최대 지분자에게 귀속
+    weights = [Fraction(str(s.share_rate)) for s in shares]
+    total = sum(weights)
+    payouts = [int(pool * weight / total) for weight in weights]
+    payouts[max(range(len(shares)), key=lambda i: shares[i].share_rate)] += pool - sum(payouts)
+    return payouts
+
+
+def share_percent(rate: float) -> str:
+    return format((Decimal(str(rate)) * 100).normalize(), "f") + "%"
+
+
 def calculate_disposal_compensation(
     contract_income_krw: Annotated[int, Field(ge=0)],
     inventor_shares: Annotated[List[InventorShare], Field(min_length=1)],
@@ -200,11 +222,7 @@ def calculate_disposal_compensation(
         raise ValueError("발명자를 1명 이상 입력하십시오.")
     if contract_income_krw < 0 or direct_expenses_krw < 0:
         raise ValueError("수입금과 비용은 0 이상이어야 합니다.")
-    total_share = sum(s.share_rate for s in shares)
-    if abs(total_share - 1.0) > 0.001:
-        raise ValueError(
-            f"지분 합계가 100%가 아닙니다 (현재 {total_share * 100:.1f}%). 지분은 0~1 사이 소수로 입력하십시오 (예: 0.7, 0.3)."
-        )
+    validate_shares(shares)
 
     pm = policy_for(profile)
     comp = pm.section("disposal_compensation")
@@ -229,14 +247,12 @@ def calculate_disposal_compensation(
         if not pm.is_national:
             raise ValueError("reduction_ground(고시 별표 1 감액기준)는 국유특허(national) 프로파일에만 적용됩니다.")
         _, reduction = apply_compensation_reduction(pm, reduction_ground, withhold_all)
-    pool = int(base * ratio)
+    pool = int(base * Fraction(str(ratio)))
     if reduction:
         reduction["before_reduction_krw"] = pool
-        pool = int(pool * reduction["pay_ratio"])
+        pool = int(pool * Fraction(str(reduction["pay_ratio"])))
 
-    # 원 단위 내림 후 남는 금액은 지분이 가장 큰 발명자에게 더해 합계를 맞춘다
-    payouts = [int(pool * s.share_rate) for s in shares]
-    payouts[max(range(len(shares)), key=lambda i: shares[i].share_rate)] += pool - sum(payouts)
+    payouts = allocate_pool(pool, shares)
 
     table = []
     for s, payout in zip(shares, payouts):
@@ -245,7 +261,7 @@ def calculate_disposal_compensation(
         taxable = payout - tax_free
         row: Dict[str, Any] = {
             "inventor_name": s.name,
-            "share_rate": f"{s.share_rate * 100:.1f}%",
+            "share_rate": share_percent(s.share_rate),
             "gross_compensation_krw": payout,
             "tax_free_krw": tax_free,
             "taxable_krw": taxable,
@@ -290,13 +306,13 @@ def calculate_disposal_compensation(
         **({"reduction": reduction} if reduction else {}),
         **(
             {"regulation_floor_check": {
-                "regulation_text_floor_krw": int(contract_income_krw * 0.5),
+                "regulation_text_floor_krw": contract_income_krw // 2,
                 "notice_formula_krw": pool,
-                "difference_krw": int(contract_income_krw * 0.5) - pool,
+                "difference_krw": contract_income_krw // 2 - pool,
                 "note": "규정 제17조 제1항 문언(처분수입금의 100분의 50 이상)과 고시 제11조 제2항 산식(직접비용 공제 후 50%)의 차이. "
                         "이 도구는 고시 산식으로 계산했으며, 어느 기준을 적용할지는 지식재산처 확인 사항입니다.",
             }}
-            if pm.is_national and deduct and reduction is None and pool < int(contract_income_krw * 0.5)
+            if pm.is_national and deduct and reduction is None and pool < contract_income_krw // 2
             else {}
         ),
         "payment_table": table,
@@ -316,9 +332,10 @@ ApplicantScale = Literal["farmer", "sme", "middle", "large"]
 
 def evaluate_unutilized_free_license(
     registration_years_elapsed: Annotated[int, Field(ge=0)],
-    applicant_scale: ApplicantScale = "sme",
-    has_prior_license: bool = False,
-    has_joint_patentee: bool = False,
+    applicant_scale: Optional[ApplicantScale] = None,
+    has_prior_license: Optional[bool] = None,
+    has_joint_patentee: Optional[bool] = None,
+    joint_consent: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """등록 후 일정 기간 실시되지 않은 국유특허의 무상 통상실시 해당 여부를 검토합니다.
 
@@ -327,8 +344,12 @@ def evaluate_unutilized_free_license(
         applicant_scale: 신청자 규모 ("farmer", "sme", "middle", "large")
         has_prior_license: 그동안 실시(계약) 이력이 있는지 여부
         has_joint_patentee: 민간 공동권리자가 있는지 여부
+        joint_consent: 공동권리자 동의서 확보 여부. 확인되지 않은 항목은 생략
     """
-    require_choice(applicant_scale, ("farmer", "sme", "middle", "large"), "applicant_scale")
+    if joint_consent is not None and has_joint_patentee is not True:
+        raise ValueError("공동권리자가 있는 경우에만 동의 여부를 입력하십시오.")
+    if applicant_scale is not None:
+        require_choice(applicant_scale, ("farmer", "sme", "middle", "large"), "applicant_scale")
     if registration_years_elapsed < 0:
         raise ValueError("registration_years_elapsed는 0 이상이어야 합니다.")
 
@@ -344,32 +365,49 @@ def evaluate_unutilized_free_license(
             else "실시(계약) 이력이 있어 미활용 특허 요건에 해당하지 않습니다."
         )
         return {
+            "decision": "부적격",
+            "missing_fields": [],
             "eligible_for_free_license": False,
             "reason": reason,
             "alternatives": f"유상 통상실시 또는 무상 처분 사유({art['free_disposal_grounds']}) 해당 여부를 검토하십시오.",
             "legal_audit_basis": pm.audit_block("무상실시"),
         }
 
+    missing = {}
+    if has_prior_license is None:
+        missing["has_prior_license"] = "계약관리대장에서 기존 실시계약 이력을 확인하십시오."
+    if has_joint_patentee is None:
+        missing["has_joint_patentee"] = "등록원부에서 공동권리자 유무를 확인하십시오."
     cautions = []
     if has_joint_patentee and rules["joint_patentee_written_consent_required"]:
+        if joint_consent is not True:
+            missing["joint_consent"] = "공동권리자 동의서 확보 여부를 확인하십시오." if joint_consent is None else "공동권리자 동의서를 확보하십시오."
         cautions.append(
             f"공동권리자가 있으므로 무상실시 신청서에 공동권리자의 통상실시 동의서를 첨부해야 합니다 ({art['joint_patentee_consent']}). "
             "민간 지분의 실시료는 별도 협의하십시오."
         )
 
+    decision = "판단보류" if has_prior_license is None else ("조건부" if missing else "적격")
     return {
-        "eligible_for_free_license": True,
+        "decision": decision,
+        "eligible_for_free_license": None if missing else True,
+        "reason": f"등록 후 {registration_years_elapsed}년으로 기간 기준({threshold}년) 충족. "
+                  + ("실시 이력 미확인" if has_prior_license is None else "입력상 기존 실시 이력 없음"),
+        "missing_fields": list(missing),
+        "next_actions": list(missing.values()) or ["신청서와 증빙서류를 대조하십시오."],
+        "applicant_scale": applicant_scale,
         "regulatory_basis": f"{art['free_license']} (미활용 국유특허 활용 촉진)",
         "license_type": "무상 통상실시권",
         "max_free_period": f"최대 {max_years}년",
-        "ownership_check": "민간 공동권리자 있음" if has_joint_patentee else "국가 단독 소유 (신청 시 등록원부로 확인)",
+        "ownership_check": "민간 공동권리자 있음" if has_joint_patentee else (
+                "공동권리자 미확인" if has_joint_patentee is None else "국가 단독 소유 (신청 시 등록원부로 확인)"),
         "cautions": cautions,
         "subsequent_terms": {
             "after_free_period": (
                 f"최초 무상실시 기간 종료 후 실시계약을 연장하려면 유상으로 해야 하고, 그 뒤 제3자와의 실시계약도 유상 통상실시로 함 "
                 f"({art['free_license_paid_conversion']}·제2항)"
             ),
-            "sme_preferential_rate": (
+            "sme_preferential_rate": "기업 규모 미확인 — 재실시 우대율 적용 판단 보류" if applicant_scale is None else (
                 f"중소기업이 무상실시 종료 후 재실시를 요청하면 실시료 산정 시 기본율을 {rules['sme_renewal_base_rate'] * 100:g}%로 "
                 f"낮추어 적용할 수 있음 ({art['sme_renewal_rate']})"
                 if applicant_scale == "sme"

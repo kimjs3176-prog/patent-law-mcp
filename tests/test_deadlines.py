@@ -8,6 +8,7 @@ from patent_law_mcp.tools.deadlines import (
     calculate_patent_deadline,
     calculate_patent_term,
     check_patent_rights_status,
+    check_portfolio_annuities,
     period_end,
 )
 from conftest import fixture_text
@@ -63,19 +64,18 @@ def test_patent_term():
 def test_annuity_schedule_and_status():
     reg, app = date(2011, 9, 28), date(2010, 6, 30)
     r = calculate_annuity_schedule(reg, app, paid_through_year=3, as_of=date(2014, 9, 1))
-    assert r["schedule"][0] == {
-        "year": 4,
-        "due_date": "2014-09-28",
-        "due_date_if_holiday_shifted": "2014-09-29",
-        "late_payment_until": "2015-03-30",
-        "restoration_until": "2015-06-30",
-    }
+    first = r["schedule"][0]
+    assert [first[key] for key in (
+        "year", "due_date", "due_date_if_holiday_shifted", "late_payment_until", "restoration_until",
+    )] == [4, "2014-09-28", "2014-09-29", "2015-03-30", "2015-06-30"]
+    assert first["restoration_regime"] == "legacy"
+    assert first["late_payment_expiry_source"] == "projection"
     assert r["status"].startswith("정상")
     assert calculate_annuity_schedule(reg, app, 3, as_of=date(2014, 12, 1))["status"].startswith("추가납부기간")
     restoring = calculate_annuity_schedule(reg, app, 3, as_of=date(2015, 5, 1))
     assert restoring["status"].startswith("추가납부기간 경과") and "특허료의 2배" in restoring["status"]
     assert "원문 확인" not in restoring["status"]
-    assert calculate_annuity_schedule(reg, app, 3, as_of=date(2016, 1, 1))["status"].startswith("연차료 미납")
+    assert calculate_annuity_schedule(reg, app, 3, as_of=date(2016, 4, 1))["status"].startswith("연차료 미납")
 
 
 def test_annuity_stops_at_term_expiry():
@@ -92,3 +92,89 @@ def test_rights_status_uses_verified_fetch(fake_http):
     assert "registration_date" in r["annuity"]["note"]
     r = check_patent_rights_status("10-1070281", registration_date=date(2011, 10, 6), paid_through_year=15, as_of=date(2026, 11, 8))
     assert r["annuity"]["schedule"][0]["year"] == 16
+
+
+def test_conflicting_registration_dates_stop_calculation(monkeypatch):
+    monkeypatch.setattr("patent_law_mcp.tools.kipris_connector.fetch_patent_smart", lambda *_: {
+        "found": True, "register_date": "20230101", "application_date": "20220101",
+    })
+    r = check_patent_rights_status("10-1070281", registration_date=date(2023, 1, 2), paid_through_year=3)
+    assert r["decision"] == "판단보류" and "schedule" not in r["annuity"]
+    assert all(day in r["warnings"][0] for day in ("2023-01-01", "2023-01-02"))
+
+
+def test_expiry_takes_priority_over_historical_arrears():
+    r = calculate_annuity_schedule(date(2023, 1, 10), date(2006, 7, 1), 3, as_of=date(2026, 12, 14))
+    assert r["status"].startswith("존속기간 만료") and not r["schedule"]
+
+
+
+@pytest.mark.parametrize(("period_end", "regime", "nominal_end", "expected_end"), [
+    (date(2027, 3, 15), "legacy", "2027-06-15", "2027-06-15"),
+    (date(2027, 3, 16), "amended", "2028-03-16", "2028-03-16"),
+    (date(2026, 8, 14), "legacy", "2026-11-14", "2026-11-16"),
+    (date(2027, 3, 19), "amended", "2028-03-19", "2028-03-20"),
+])
+def test_restoration_transition_and_weekends(period_end, regime, nominal_end, expected_end):
+    result = calculate_annuity_schedule(
+        date(2020, 8, 1), date(2019, 1, 1), paid_through_year=6,
+        as_of=date.fromisoformat(expected_end), additional_payment_expiry=period_end,
+        upcoming=1,
+    )
+    row = result["schedule"][0]
+    assert row["late_payment_expiry_source"] == "confirmed_input"
+    assert row["restoration_base_date"] == period_end.isoformat()
+    assert row["restoration_regime"] == regime
+    assert row["restoration_nominal_end"] == nominal_end
+    assert row["restoration_until"] == expected_end
+    assert bool(row["restoration_holiday_shifts"]) == (nominal_end != expected_end)
+    if regime == "amended":
+        assert "특허료의 2배" not in result["status"]
+        assert "총리령" in result["status"] and "고의" in result["status"]
+        assert "2배" not in str(result["restoration_rules"])
+    else:
+        assert "특허료의 2배" in result["status"]
+
+
+def test_restoration_uses_later_supplementation_period_and_not_the_query_date():
+    options = dict(additional_payment_expiry=date(2027, 3, 15), supplementation_expiry=date(2027, 3, 16))
+    forecast = calculate_annuity_schedule(date(2023, 9, 15), date(2021, 1, 1), as_of=date(2027, 3, 15), **options)
+    actual = calculate_annuity_schedule(date(2023, 9, 15), date(2021, 1, 1), as_of=date(2027, 3, 16), **options)
+    assert forecast["schedule"][0] == actual["schedule"][0]
+    assert actual["status"].startswith("보전기간 —")
+    assert actual["schedule"][0]["restoration_regime"] == "amended"
+    assert actual["schedule"][0]["restoration_until"] == "2028-03-16"
+    assert actual["schedule"][1]["supplementation_until"] is None
+
+
+def test_unknown_supplementation_pauses_annuity_and_portfolio_after_late_period():
+    args = dict(registration_date=date(2023, 9, 15), application_date=date(2021, 1, 1),
+                additional_payment_expiry=date(2027, 3, 15), supplementation_required=True)
+    actual = calculate_annuity_schedule(**args, as_of=date(2027, 5, 16))
+    assert actual["schedule"][0]["restoration_regime"] == "undetermined"
+    assert actual["schedule"][0]["restoration_until"] is None
+    assert actual["status"].startswith("회복 기한 판단 보류")
+    portfolio = check_portfolio_annuities([dict(args, patent_id="synthetic")], as_of=date(2027, 5, 16))
+    assert portfolio["patents"][0]["category"] == "회복 기한 검토"
+    assert portfolio["patents"][0]["restoration_until"] is None
+
+
+def test_future_rows_use_projected_expiry_and_extra_holiday():
+    actual = calculate_annuity_schedule(
+        date(2023, 9, 15), date(2021, 1, 1), as_of=date(2026, 12, 14),
+        extra_holidays=[date(2027, 3, 15)], upcoming=1,
+    )
+    row = actual["schedule"][0]
+    assert row["late_payment_expiry_source"] == "projection"
+    assert row["late_payment_until"] == "2027-03-16"
+    assert row["restoration_until"] == "2028-03-16"
+    assert row["restoration_regime"] == "amended"
+    assert "가정" in actual["note"]
+
+
+def test_legacy_possible_justified_reason_not_unconditionally_estimated_expired():
+    result = calculate_annuity_schedule(
+        date(2023, 9, 15), date(2021, 1, 1), as_of=date(2027, 10, 15),
+        additional_payment_expiry=date(2027, 3, 15), upcoming=1,
+    )
+    assert result["status"].startswith("구법상 정당한 사유 회복 검토")

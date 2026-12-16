@@ -58,6 +58,12 @@ mcp = FastMCP(
         "규정·시행규칙과 지식재산처 고시(업무 운영요령)를 기준으로 신고·승계, 등록보상금, 처분 방식 판정, 실시료 예정가격, "
         "계약, 처분보상금, 수탁기관 보고·정산, 심판·소송 절차를 다룹니다. 대학·출연연(public_research)·민간 기업(private_company) "
         "프로파일은 profile 인자나 PATENT_LAW_MCP_PROFILE로 보조 지원합니다. "
+        "실무 답변은 결론 → 판단 근거(입력·산식·조문·대조일) → 예외와 미확인 사항 → 후속 조치 순으로 간결하게 작성합니다. "
+        "적격·부적격·조건부·판단보류를 구분하고 decision과 missing_fields를 우선합니다. 누락된 사실을 false로 채우지 말고 "
+        "결론을 바꿀 미확인 사항만 모아 한 번에 질문합니다. 확정된 부적격 사유가 있으면 불필요한 추가 질문을 생략합니다. "
+        "같은 사건의 도구 결과에서 특허번호·기준일·권리상태·금액과 적용 프로파일을 대조하고, 모순은 양쪽 근거를 제시해 판단을 보류합니다. "
+        "원문 대조일은 최신성 보장이 아닙니다. 최신 법령 판단 시 check_legal_source_updates의 부분 실패·시행예정을 구분하고 미확인 시 단정하지 마십시오. "
+        "사업화 점수는 인용문을 원문과 대조하기 전까지 잠정치로 표시합니다. "
         "도구가 found=False·warnings·'미확인'을 반환하면 그 사실을 그대로 전달하고, 특허번호·출원인·수치를 추측해 채우지 마십시오. "
         "법령·고시 기준값은 policies/kipo_notice_rules.yaml에 있으며, verification_notes에 원문 확인이 필요한 항목이 표시됩니다. "
         "결과의 legal_audit_basis.source_text_verified_on은 원문 대조일이며, 그 이후 개정 여부는 check_legal_source_updates로 확인합니다. "
@@ -147,7 +153,7 @@ register(
 register(
     evaluate_unutilized_free_license,
     "evaluate_unutilized_free_license",
-    "[국유특허 전용] 등록 후 일정 기간 미실시된 국유특허의 무상 통상실시 해당 여부와 후속 유상 전환 조건 검토",
+    "[국유특허 전용] 등록 후 일정 기간 미실시된 국유특허의 무상 통상실시 해당 여부와 후속 유상 전환 조건 검토. 미확인 이력·공동권리·동의 여부는 생략. 적격 미확정 시 eligible_for_free_license=null",
 )
 register(
     evaluate_exclusive_renewal,

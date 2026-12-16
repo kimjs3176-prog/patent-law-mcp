@@ -216,6 +216,57 @@ def test_upcoming_failure_does_not_block_check(law_setup):
     assert "시행예정 조회 실패" in ls.render_report(r) and "mcp down" in ls.render_report(r)
 
 
+def test_upcoming_retry_after_full_check_recovers(law_setup):
+    # 일시 장애(DNS 등)로 첫 조회가 실패해도 전체 점검 후 재시도에서 회복되면 미확인으로 남지 않음
+    calls = []
+
+    def flaky(s):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("법제처 국가법령정보 MCP 접속 실패 (ConnectError: [Errno -5] No address associated with hostname)")
+        return _upcoming("2", [{"시행일자": "20270101", "제개정구분": "일부개정"}])(s)
+
+    ok = lambda s: ({"seq": "2", "effective_date": ""}, {"제9조": ART9, "제10조": ART10})
+    r = ls.check_sources(fetch=ok, upcoming=flaky)
+    assert len(calls) == 2
+    assert r["upcoming_errors"] == [] and r["complete"] is True
+    assert r["changed"] and r["upcoming_changes"][0]["scheduled"][0]["시행일자"] == "20270101"
+    assert r["summary"] == "변경 있음 — 원문 검토 필요"  # 종료 코드 1(이슈만 갱신)에 해당
+
+
+def test_upcoming_retry_still_failing_keeps_error(law_setup):
+    calls = []
+
+    def down(s):
+        calls.append(1)
+        raise RuntimeError(f"mcp down {len(calls)}")
+
+    ok = lambda s: ({"seq": "1", "effective_date": ""}, {"제9조": ART9, "제10조": ART10})
+    r = ls.check_sources(fetch=ok, upcoming=down)
+    assert len(calls) == 2  # 전체 점검 후 한 번만 더 시도
+    assert r["complete"] is False and "mcp down 2" in r["upcoming_errors"][0]["error"]
+    assert "시행예정 조회 실패" in ls.render_report(r)
+
+
+def test_upcoming_retry_recovers_version_fallback(law_setup):
+    # 원문 조회까지 실패한 법령도 재시도로 회복된 현행 버전으로 대조해 오류에서 부분 확인으로 옮김
+    calls = []
+
+    def flaky(s):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("DNS 실패")
+        return _upcoming("2")(s)
+
+    def reset(s):
+        raise httpx.ConnectError("Connection reset by peer")
+
+    r = ls.check_sources(fetch=reset, upcoming=flaky)
+    assert r["upcoming_errors"] == [] and r["errors"] == []
+    assert r["partial"][0]["version_changed"] is True and r["changed"][0]["id"] == "regulation"
+    assert r["complete"] is False  # 조문 본문은 여전히 미확인
+
+
 def test_upcoming_is_skipped_for_admin_rules(setup):
     def never(s):
         raise AssertionError("행정규칙은 법제처 MCP 시행예정 조회 대상이 아님")
