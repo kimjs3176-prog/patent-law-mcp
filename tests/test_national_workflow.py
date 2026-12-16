@@ -113,6 +113,7 @@ def test_trustee_calendar():
     )
     assert r["quarterly_reports"][0] == {"quarter": "2026년 4분기", "report_due": "2027-01-15", "what": "처분·관리 실적보고서 + 처분·관리 대장 통지"}
     assert r["current_status"].startswith("2026년 3분기 실적보고 기한 2026-10-15")
+    assert r["current_status"].endswith("다음 기한: 2026년 4분기 2027-01-15")
     assert r["change_notice_due"]["deadline"] == "2026-12-10"
     assert r["settlement_due"]["expired_contracts"] == ["2026-06-30"]
     assert r["contribution_compensation"]["upper_bound_krw"] == 1_500_000

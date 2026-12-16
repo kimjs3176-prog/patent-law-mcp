@@ -11,6 +11,7 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from patent_law_mcp.config import today_kst
 from patent_law_mcp.upstream import commercialization_score as cs
 from patent_law_mcp.upstream.trl_consistency import describe_trl_from_stage, reconcile_trl
 
@@ -102,7 +103,7 @@ def evaluate_patent_commercialization(
             "trl_rules": {f"TRL {k}": v for k, v in cs.TRL_RULES.items()},
         }
 
-    as_of = as_of or date.today()
+    as_of = as_of or today_kst()
     warnings: List[str] = []
     notes: List[str] = []
     ipc = [c.strip() for c in (ipc_codes or []) if c and c.strip()]
@@ -187,11 +188,11 @@ def evaluate_patent_commercialization(
     adjustments = []
     reasons: Dict[str, str] = {}
     for axis in ("technology", "market", "business"):
-        before = scores[axis]
-        scores[axis] = cs.enforce_consistency(scores[axis], reasons_in[axis])
-        if scores[axis] != before:
-            adjustments.append(f"{cs.AXIS_LABEL[axis]} {before} → {scores[axis]} (근거 문장의 강한 긍정 표현에 맞춤)")
+        # 점수는 체크리스트·V-RAY로만 정한다. 근거 문장이 점수보다 강하게 말하면 점수를 올리지 않고 문장을 낮춘다
+        # (원본 모델의 enforce_consistency는 문구로 점수를 올리므로 쓰지 않음)
         text = cs.soften_if_overclaim(scores[axis], reasons_in[axis])
+        if cs.enforce_consistency(scores[axis], reasons_in[axis]) != scores[axis]:
+            adjustments.append(f"{cs.AXIS_LABEL[axis]} 근거 문장의 강한 긍정 표현이 점수 {scores[axis]}점과 맞지 않아 표현을 낮췄습니다 (점수는 유지)")
         reasons[axis] = cs.uplift_if_underclaim(scores[axis], text)
     total = cs.total_score(scores["technology"], scores["market"], scores["business"])
 

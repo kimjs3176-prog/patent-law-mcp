@@ -17,6 +17,8 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from pydantic import Field
 
+from patent_law_mcp.config import today_kst
+from patent_law_mcp.tools.deadlines import holiday_name
 from patent_law_mcp.policies.policy_manager import PolicyManager, policy_for, policy_manager
 from patent_law_mcp.tools.employee_invention_practice import (
     InventorShare, ReductionGround, apply_compensation_reduction, allocate_pool, share_percent, validate_shares,
@@ -410,7 +412,20 @@ def plan_national_disposal(
 
     bid: Optional[Dict[str, Any]] = None
     if competitive and bid_date:
-        bid = {"bid_date": bid_date.isoformat(), "notice_deadline": (bid_date - timedelta(days=proc["bid_notice_days"])).isoformat()}
+        days = proc["bid_notice_days"]
+        literal = bid_date - timedelta(days=days)
+        # 민법 제157조식 역산(입찰일 불산입)이면 공고일과 입찰일 사이에 만 30일이 있어야 하므로 하루 더 앞선다.
+        # 거꾸로 세는 기간은 공휴일이라고 뒤로 미룰 수 없으므로, 공휴일이면 그 전 업무일로 앞당긴다.
+        safe = bid_date - timedelta(days=days + 1)
+        while holiday_name(safe) is not None:
+            safe -= timedelta(days=1)
+        bid = {
+            "bid_date": bid_date.isoformat(),
+            "notice_deadline": literal.isoformat(),
+            "recommended_notice_by": safe.isoformat(),
+            "note": f"시행규칙 제7조 '입찰일 {days}일 전까지' — notice_deadline은 입찰일에서 {days}일을 뺀 날, "
+                    "recommended_notice_by는 입찰일을 빼고 거꾸로 세어 만 30일을 확보하고 공휴일·토요일을 피한 날입니다. 늦어도 recommended_notice_by까지 공고하면 어느 해석으로도 안전합니다.",
+        }
     elif bid_date and not competitive:
         warnings.append("수의계약이므로 입찰 공고가 필요 없습니다.")
 
@@ -452,7 +467,7 @@ def get_trustee_obligations(
     art = pm.articles
     ob = pm.section("trustee_obligations")
     proc = pm.section("disposal_procedure")
-    today = as_of or date.today()
+    today = as_of or today_kst()
     day = ob["quarterly_report_day"]
 
     reports = []
@@ -472,6 +487,7 @@ def get_trustee_obligations(
         "current_status": (
             f"{last_quarter['quarter']} 실적보고 기한 {last_quarter['due'].isoformat()}"
             + (" — 기한 경과, 제출 여부 확인" if last_quarter["due"] < today else " — 기한 전")
+            + (f". 다음 기한: {upcoming[0]['quarter']} {upcoming[0]['due'].isoformat()}" if upcoming and upcoming[0]["quarter"] != last_quarter["quarter"] else "")
         ),
         "recurring_obligations": [
             f"분기 실적보고서를 다음 달 {day}일까지 지식재산처장에게 제출 ({art['quarterly_report']} 제1항)",
@@ -495,7 +511,11 @@ def get_trustee_obligations(
         result["settlement_due"] = {
             "expired_contracts": [d.isoformat() for d in ended],
             "upcoming_expiries": sorted(d.isoformat() for d in contract_end_dates if d >= today),
-            "action": "만료된 계약은 정산서류를 받아 정산 후 결과 송부" if ended else "만료된 계약 없음",
+            "action": (
+                "만료된 계약은 정산서류를 받아 정산 후 결과 송부"
+                if ended
+                else "만료된 계약 없음" + (" — 만료 예정 계약은 정산서류(매출·실시 실적) 제출을 미리 안내" if any(d >= today for d in contract_end_dates) else "")
+            ),
         }
     if organization_change_date:
         result["change_notice_due"] = {

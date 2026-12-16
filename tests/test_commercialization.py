@@ -69,11 +69,19 @@ def test_trl_reconciled_with_summary_stage():
     assert r["trl"]["level"] == 4 and r["trl"]["adjusted_by_summary"] and "'실험실' 단계" in r["trl"]["reason"]
 
 
-def test_strong_wording_raises_score_and_conclusion_appended():
+def test_strong_wording_does_not_raise_score_but_is_softened():
+    # 점수는 체크리스트로만 정한다: 근거 문장이 '탁월'이라고 해도 점수를 올리지 않고 표현을 낮춘다
     reason = "독립항의 결합 구성이 탁월하고 실험 데이터로 뒷받침된다. 재현 실험이 더해지면 근거가 견고해진다."
     r = ev("x", checked_items=[H(id="T-A1", evidence="결합 구성")], trl=4, technology_reason=reason, as_of=AS_OF)
-    assert r["scores"]["technology"]["score"] == 80 and r["consistency_adjustments"]
-    assert r["reasons"]["technology"].endswith("우수한 수준으로 평가된다.")
+    tech = r["scores"]["technology"]
+    assert tech["score"] == tech["checklist_score"] < 80 and r["consistency_adjustments"]
+    assert "탁월" not in r["reasons"]["technology"]
+
+
+def test_business_blend_line_matches_business_score():
+    r = ev("x", checked_items=[], trl=4, ipc_codes=["A01K"], filing_date="2020-01-01", as_of=AS_OF,
+           business_reason="이 기술은 독보적인 시장 지위를 가진다. 상용화가 용이하다.")
+    assert r["vray"]["business_blend"].endswith(f"→ {r['scores']['business']['score']}")
 
 
 def test_overclaim_softened_and_mentions_stripped():

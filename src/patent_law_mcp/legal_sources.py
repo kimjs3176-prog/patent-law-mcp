@@ -15,7 +15,7 @@ import json
 import re
 import time
 import urllib.parse
-from datetime import date
+
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -24,6 +24,7 @@ import yaml
 from bs4 import BeautifulSoup
 
 from patent_law_mcp import cache, law_mcp, net
+from patent_law_mcp.config import today_kst
 
 POLICY_DIR = Path(__file__).parent / "policies"
 SOURCES_FILE = POLICY_DIR / "legal_sources.yaml"
@@ -303,7 +304,7 @@ def check_sources(
     else:
         summary = "변경 없음"
     return {
-        "checked_on": date.today().isoformat(),
+        "checked_on": today_kst().isoformat(),
         "baseline_verified_on": baseline.get("verified_on"),
         "summary": summary,
         "complete": complete,
@@ -333,7 +334,7 @@ def update_baseline(
             raise LawSourceError(f"{s['name']}: 감시 조문 {', '.join(missing)}이(가) 원문에 없습니다. legal_sources.yaml을 먼저 고치십시오.")
         baseline["sources"][s["id"]] = {
             "name": s["name"],
-            "verified_on": date.today().isoformat(),
+            "verified_on": today_kst().isoformat(),
             **version,
             "articles": {a: {"sha256": _sha(articles[a]), "text": articles[a]} for a in (s.get("articles") or {})},
         }
@@ -342,7 +343,7 @@ def update_baseline(
     old_global = baseline.get("verified_on")
     per_source = [v.get("verified_on") or old_global for v in baseline["sources"].values()]
     per_source = [d for d in per_source if d]
-    baseline["verified_on"] = min(per_source) if per_source else date.today().isoformat()
+    baseline["verified_on"] = min(per_source) if per_source else today_kst().isoformat()
     path.write_text(json.dumps(baseline, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return {"updated": updated, "verified_on": baseline["verified_on"]}
 

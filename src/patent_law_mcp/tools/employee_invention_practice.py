@@ -288,7 +288,12 @@ def calculate_disposal_compensation(
         if payout == 0:
             row["estimated_tax_krw"] = 0
             row["tax_note"] = "지급액 없음"
-        row["net_payout_krw"] = payout - (row["estimated_tax_krw"] or 0)
+        if row["estimated_tax_krw"] is None:
+            # 세액을 추정하지 못하면 세후 금액을 지급총액과 같게 보여 주지 않는다
+            row["net_payout_krw"] = None
+            row["net_payout_note"] = f"세후 금액 미산정 — 과세분 {taxable:,}원의 원천징수 후 확정"
+        else:
+            row["net_payout_krw"] = payout - row["estimated_tax_krw"]
         table.append(row)
 
     return {
@@ -304,10 +309,14 @@ def calculate_disposal_compensation(
                 "regulation_text_floor_krw": contract_income_krw // 2,
                 "notice_formula_krw": pool,
                 "difference_krw": contract_income_krw // 2 - pool,
-                "note": "규정 제17조 제1항 문언(처분수입금의 100분의 50 이상)과 고시 제11조 제2항 산식(직접비용 공제 후 50%)의 차이. "
-                        "이 도구는 고시 산식으로 계산했으며, 어느 기준을 적용할지는 지식재산처 확인 사항입니다.",
+                "note": (
+                    "규정 제17조 제1항 문언(처분수입금의 100분의 50 이상)보다 계산액이 적습니다. "
+                    + ("고시 제11조 제2항 산식(직접비용 공제 후 50%)으로 계산한 결과이며" if payout_ratio is None and deduct
+                       else f"호출 시 입력한 조건(보상 비율 {ratio:.0%}{', 직접비용 공제' if deduct else ''})으로 계산한 결과이며")
+                    + ", 어느 기준을 적용할지는 지식재산처 확인 사항입니다."
+                ),
             }}
-            if pm.is_national and deduct and reduction is None and pool < contract_income_krw // 2
+            if pm.is_national and reduction is None and pool < contract_income_krw // 2
             else {}
         ),
         "payment_table": table,
@@ -488,7 +497,7 @@ def evaluate_exclusive_renewal(
         "application_deadline_status": (
             f"기한 내 (만료 {expiry_days_remaining}일 전, 기준: 만료일 기준 {deadline}일 전까지 신청)"
             if on_time
-            else f"기한 경과 (만료 {expiry_days_remaining}일 전, 기준: 만료일 기준 {deadline}일 전까지 신청)"
+            else f"기한 경과 ({f'만료 {expiry_days_remaining}일 전' if expiry_days_remaining >= 0 else f'만료 후 {-expiry_days_remaining}일 지남'}, 기준: 만료일 기준 {deadline}일 전까지 신청)"
         ),
         "contract_method": f"갱신 재계약은 경쟁입찰 예외로 수의계약 가능 ({art['exclusive_renewal_private_contract']})",
         "financial_conditions": (

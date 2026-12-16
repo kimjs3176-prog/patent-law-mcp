@@ -152,3 +152,26 @@ def test_audit_notes_are_scoped_to_the_tool():
     assert "/" not in review["legal_audit_basis"]["policy_file"]
     comp = calculate_disposal_compensation(1_000_000, [{"name": "A", "share_rate": 1.0}])
     assert any("처분보상금" in n for n in comp["legal_audit_basis"]["unverified_items"])
+
+
+def test_review_permissive_sublicense_is_not_pass():
+    r = review_licensing_contract(GOOD_CONTRACT.replace("을은 갑의 사전 서면 승인 없이 재실시권을 설정할 수 없다.", "을은 재실시권을 설정할 수 있다."))
+    item = next(c for c in r["checklist"] if c["item"].startswith("재실시권"))
+    assert item["status"] == "REVIEW" and "동의" in item["comment"]
+
+
+def test_compensation_net_payout_unknown_when_tax_not_estimated():
+    r = calculate_disposal_compensation(30_000_000, [{"name": "A", "share_rate": 1.0}], direct_expenses_krw=2_000_000)
+    row = r["payment_table"][0]
+    assert row["taxable_krw"] == 7_000_000 and row["estimated_tax_krw"] is None
+    assert row["net_payout_krw"] is None and "미산정" in row["net_payout_note"]
+    taxed = calculate_disposal_compensation(
+        30_000_000, [{"name": "A", "share_rate": 1.0, "marginal_income_tax_rate": 0.24}], direct_expenses_krw=2_000_000
+    )["payment_table"][0]
+    assert taxed["net_payout_krw"] == 14_000_000 - taxed["estimated_tax_krw"]
+
+
+def test_design_warns_national_contract_over_three_years():
+    r = design_licensing_terms("10-0000000", license_type="exclusive", contract_period_years=5, profile="national")
+    assert any("5년은 3년 상한" in w for w in r["warnings"])
+    assert "warnings" not in design_licensing_terms("10-0000000", contract_period_years=3, profile="national")

@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 import httpx
 
+from patent_law_mcp.config import remaining_budget
+
 # httpx는 INFO 로그에 요청 URL 전체를 남긴다. KIPRIS ServiceKey·법령 OC가 쿼리에 들어가므로
 # 서버 로그(예: Claude Desktop 로그 파일)에 인증키가 남지 않도록 WARNING 이상만 기록한다.
 for _name in ("httpx", "httpcore"):
@@ -14,12 +16,27 @@ for _name in ("httpx", "httpcore"):
 USER_AGENT = "Mozilla/5.0 (compatible; patent-law-mcp/0.3; +https://github.com/kimjs3176-prog/patent-law-mcp)"
 
 
+class BudgetExceeded(httpx.TimeoutException):
+    """원격 요청 처리 시간 예산이 떨어져 외부 조회를 시작하지 않음 (일시적 오류가 아니므로 재시도하지 않음)."""
+
+
+def _clamp_timeout(kwargs: dict) -> None:
+    left = remaining_budget()
+    if left is None:
+        return
+    if left < 2:
+        raise BudgetExceeded("요청 처리 시간 한도에 가까워 외부 조회를 생략했습니다", request=None)
+    kwargs["timeout"] = min(float(kwargs.get("timeout") or left), left - 1)
+
+
 def http_get(url: str, **kwargs: Any) -> httpx.Response:
+    _clamp_timeout(kwargs)
     headers = {"User-Agent": USER_AGENT, **(kwargs.pop("headers", None) or {})}
     return httpx.get(url, headers=headers, **kwargs)
 
 
 def http_post(url: str, **kwargs: Any) -> httpx.Response:
+    _clamp_timeout(kwargs)
     headers = {"User-Agent": USER_AGENT, **(kwargs.pop("headers", None) or {})}
     return httpx.post(url, headers=headers, **kwargs)
 
@@ -30,6 +47,8 @@ TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 
 def is_transient(exc: BaseException) -> bool:
     """연결 끊김·시간 초과·일시적 응답 오류(429·5xx)만 재시도 대상으로 봅니다."""
+    if isinstance(exc, BudgetExceeded):
+        return False
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in TRANSIENT_STATUS
     return isinstance(exc, httpx.TransportError)
@@ -44,6 +63,9 @@ def request_with_retry(fn: Callable[[], httpx.Response], sleep: Callable[[float]
             return r.text
         except Exception as e:  # noqa: BLE001
             if delay is None or not is_transient(e):
+                raise
+            left = remaining_budget()
+            if left is not None and left < delay + 5:  # 다시 시도할 시간이 없으면 지금 실패로 끝낸다
                 raise
             sleep(delay)
     raise AssertionError("unreachable")
