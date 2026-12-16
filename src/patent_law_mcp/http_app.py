@@ -8,11 +8,12 @@
 
 import hmac
 import os
+import time
 from typing import Iterable, List, Optional
 
 from mcp.server.transport_security import TransportSecuritySettings
 
-from patent_law_mcp.config import request_kipris_key
+from patent_law_mcp.config import REQUEST_BUDGET_SECONDS, request_deadline, request_kipris_key
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
@@ -49,10 +50,12 @@ class KiprisKeyMiddleware:
             return await self.app(scope, receive, send)
         key = dict(scope.get("headers") or []).get(b"x-api-key", b"").decode("latin-1").strip()[:200]
         token = request_kipris_key.set(key)
+        deadline_token = request_deadline.set(time.monotonic() + REQUEST_BUDGET_SECONDS)
         try:
             await self.app(scope, receive, send)
         finally:
             request_kipris_key.reset(token)
+            request_deadline.reset(deadline_token)
 
 
 def configure_security(mcp, host: str, allowed_hosts: Iterable[str]) -> None:

@@ -13,7 +13,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import date
+
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 import httpx
@@ -21,7 +21,7 @@ from bs4 import BeautifulSoup
 from pydantic import Field
 
 from patent_law_mcp import cache, net
-from patent_law_mcp.config import settings
+from patent_law_mcp.config import settings, today_kst
 from patent_law_mcp.tools.claim_utils import normalize_ws
 
 KIPRIS_API_BASE = "https://plus.kipris.or.kr/kipo-api/kipi/patUtiModInfoSearchSevice/getBibliographyDetailInfoSearch"
@@ -54,14 +54,10 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
     m = re.fullmatch(r"KR(\d+)([AB]\d?)", raw)
     if m:
         digits, kind_code = m.groups()
-        if kind_code.startswith("B"):
-            inferred = "registration"
-        elif len(digits) == 13:
-            inferred = "application"
-        else:
-            inferred = "publication"
-            if len(digits) == 11:
-                digits = "10" + digits
+        # 종류 코드가 번호 종류를 정한다: B = 등록공보, A = 공개공보 (KR1020100062402A도 공개번호)
+        inferred = "registration" if kind_code.startswith("B") else "publication"
+        if inferred == "publication" and len(digits) == 11:
+            digits = "10" + digits
         if number_type == "auto":
             number_type = inferred
     else:
@@ -90,7 +86,7 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
     if not (len(digits) == 13 and digits.startswith("10")):
         raise ValueError(f"{_KIND_LABELS[number_type]} 형식이 아닙니다: '{identifier}' (예: 10-2010-0062402)")
     year = int(digits[2:6])
-    if not 1948 <= year <= date.today().year + 1:
+    if not 1948 <= year <= today_kst().year + 1:
         raise ValueError(f"번호의 연도({year})가 올바르지 않습니다: '{identifier}'")
     display = f"10-{digits[2:6]}-{digits[6:]}"
     google_id = f"KR{digits[2:]}A" if number_type == "publication" else None
@@ -351,6 +347,9 @@ def fetch_patent_smart(
     key = settings.kipris_api_key
     cache_key = f"{num.kind}:{num.digits}:{'kipris' if key else 'web'}"
     if not refresh and (hit := cache.get("patent", cache_key)):
+        # 다른 사용자가 조회해 둔 결과다: 요청 표기는 이번 요청 것으로, 그때 쓴 키 표시는 빼고 캐시임을 밝힌다
+        hit = {**hit, "requested": {"identifier": patent_identifier, "interpreted_as": num.label, "number": num.display}, "cached": True}
+        hit.pop("key_used", None)
         return hit
     attempts: List[Dict[str, str]] = []
     data: Optional[Dict[str, Any]] = None
@@ -401,5 +400,7 @@ def fetch_patent_smart(
         "ipc_code": (data.get("ipc_codes") or [""])[0],
         "attempts": attempts,
     }
-    cache.put("patent", cache_key, result)
+    # 키가 있는데 KIPRIS 확인에 실패한 결과(웹 자료 + 그 사용자의 키 오류 안내)는 공용 캐시에 남기지 않는다
+    if not key or str(result.get("source", "")).startswith("KIPRIS"):
+        cache.put("patent", cache_key, result)
     return result

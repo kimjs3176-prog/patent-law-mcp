@@ -254,8 +254,13 @@ def review_licensing_contract(
     hits = [s for s in hits if "해지" in s]
     if not hits:
         checklist.append(_item(name, "WARNING", "불실시를 이유로 한 해지 조항이 없습니다."))
-    elif any(re.search(r"해지할\s*수\s*없|해지하지\s*(?:아니|않|못)", s) for s in hits):
+    elif any(re.search(r"해지할\s*수\s*없|해지하지\s*(?:아니|않|못)|해지(?:는|를|권은?)?\s*(?:인정되지|인정하지|허용되지|행사할\s*수\s*없)", s) for s in hits):
         checklist.append(_item(name, "REVIEW", "불실시해도 해지할 수 없다는 취지의 문구가 있습니다.", hits[0]))
+    elif (periods := [int(y) for s in hits for y in re.findall(r"(\d+)\s*년\s*(?:이내|안에|내에)", s)]) and max(periods) > practice["due_diligence_years"]:
+        checklist.append(_item(
+            name, "REVIEW",
+            f"착수 기한 {max(periods)}년이 기준 {practice['due_diligence_years']}년보다 깁니다.", hits[0],
+        ))
     else:
         checklist.append(_item(name, "PASS", "불실시 해지 조항이 있습니다.", hits[0]))
 
@@ -263,7 +268,7 @@ def review_licensing_contract(
     hits = _hits(sents, r"매출|장부|회계|실사|열람")
     if not hits:
         checklist.append(_item(name, "WARNING", "매출 보고·장부 열람 조항이 없습니다. 사후 감사 지적 대상이 될 수 있습니다."))
-    elif any(re.search(r"의무(?:는|가)?\s*없|열람할\s*수\s*없|요구할\s*수\s*없|제출하지\s*(?:아니|않)|보고하지\s*(?:아니|않)", s) for s in hits):
+    elif any(re.search(r"의무(?:는|가|를)?\s*(?:지지|부담하지|갖지)?\s*(?:없|아니|않)|열람할\s*수\s*없|요구할\s*수\s*없|제출하지\s*(?:아니|않)|보고하지\s*(?:아니|않)", s) for s in hits):
         checklist.append(_item(name, "REVIEW", "보고·열람 의무를 배제하는 문구가 있습니다.", hits[0]))
     elif not _hits(hits, r"보고|제출|열람|실사"):
         checklist.append(_item(name, "REVIEW", "관련 단어는 있으나 보고·열람 의무 문장을 찾지 못했습니다.", hits[0]))
@@ -274,7 +279,11 @@ def review_licensing_contract(
     hits = _hits(sents, r"재실시|제3자에게\s*(?:실시|양도)|양도")
     if not hits:
         checklist.append(_item(name, "WARNING", "재실시권·양도 제한 조항이 없습니다."))
-    elif any(re.search(r"자유롭게|승인\s*없이\s*(?:재실시|양도)(?:권을|를|할)?\s*(?:설정|허락)?\s*할\s*수\s*있", s) for s in hits):
+    elif any(
+        re.search(r"자유롭게", s)
+        or (re.search(r"(?:승인|동의|허락)\s*(?:없이|(?:을|를)?\s*받지\s*(?:아니하고|않고))", s) and re.search(r"수\s*있", s) and not re.search(r"수\s*없", s))
+        for s in hits
+    ):
         checklist.append(_item(name, "REVIEW", "승인 없이 재실시·양도를 허용하는 문구가 있습니다.", hits[0]))
     elif not _hits(hits, r"승인|동의|허락|할\s*수\s*없|하지\s*못|금지|제한"):
         checklist.append(_item(
@@ -298,7 +307,8 @@ def review_licensing_contract(
     if pm.is_national:
         max_years = pm.section("disposal_procedure")["max_contract_years"]
         name = f"계약기간 {max_years}년 이내 ({art['contract_term']})"
-        years = [int(y) for s in has_term for y in re.findall(r"(\d+)\s*년", s)]
+        # "2026년 1월 1일" 같은 날짜의 연도는 기간이 아니다
+        years = [int(y) for s in has_term for y in re.findall(r"(?<!\d)(\d{1,2})\s*년(?!\s*\d{1,2}\s*월)", s)]
         if not years:
             checklist.append(_item(name, "REVIEW", "계약기간을 연 단위 숫자로 찾지 못했습니다.", has_term[0] if has_term else None))
         elif max(years) > max_years:
@@ -312,7 +322,7 @@ def review_licensing_contract(
 
     if is_exclusive:
         name = f"전용실시권 등록 ({art['exclusive_license_registration']})"
-        hits = _hits(sents, r"등록")
+        hits = _hits(sents, r"실시권\S*\s*(?:의\s*)?(?:설정\s*)?등록|설정\s*등록|등록\s*(?:비용|절차|신청|수수료|의무)")
         checklist.append(
             _item(name, "PASS", "등록 관련 조항이 있습니다.", hits[0])
             if hits

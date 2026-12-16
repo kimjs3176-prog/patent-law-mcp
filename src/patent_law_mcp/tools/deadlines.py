@@ -17,6 +17,8 @@ import holidays
 import yaml
 from pydantic import BaseModel, Field
 
+from patent_law_mcp.config import today_kst
+
 RULES_FILE = Path(__file__).parent.parent / "policies" / "patent_deadlines.yaml"
 
 Preset = Literal["convention_priority", "domestic_priority", "pct_national_phase", "examination_request", "grace_period"]
@@ -138,7 +140,7 @@ def calculate_patent_term(
         as_of: 기준일 (비우면 오늘)
     """
     t = _rules()["term"]
-    today = as_of or date.today()
+    today = as_of or today_kst()
     end = _term_end(application_date, right_type, extension_days)
     remaining = (end - today).days
     return {
@@ -217,7 +219,7 @@ def calculate_annuity_schedule(
     if registration_date < application_date:
         raise ValueError("설정등록일이 출원일보다 빠를 수 없습니다.")
     a = _rules()["annuity"]
-    today = as_of or date.today()
+    today = as_of or today_kst()
     expiry = _term_end(application_date, right_type, extension_days)
     extra = frozenset(extra_holidays or [])
     reform = a["amended_restoration"]
@@ -339,7 +341,7 @@ def check_portfolio_annuities(
         as_of: 기준일 (비우면 오늘)
         alert_days: 이 일수 안에 납부기한이 오는 건을 '임박'으로 표시
     """
-    today = as_of or date.today()
+    today = as_of or today_kst()
     rows: List[Dict[str, Any]] = []
     for p in patents:
         p = p if isinstance(p, PortfolioPatent) else PortfolioPatent.model_validate(p)

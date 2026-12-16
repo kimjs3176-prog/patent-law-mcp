@@ -252,6 +252,8 @@ def get_law_article(
         article: 조문 번호 (예: "제100조", "15의2", "88")
     """
     jo = article_code(article)
+    # 법령명의 가운뎃점은 공식 표기 'ㆍ'(U+318D)로 맞춘다: '처분·관리'로 적어도 '처분ㆍ관리'와 같은 법령으로 찾는다
+    law_name = re.sub(r"[·・‧•･]", "ㆍ", law_name.strip())
     if not _oc():
         return _article_via_law_mcp(law_name, jo)
     compact_name = re.sub(r"\s+", "", law_name)
