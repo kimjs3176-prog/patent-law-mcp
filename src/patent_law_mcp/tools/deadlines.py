@@ -15,7 +15,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 import holidays
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from patent_law_mcp.config import today_kst
 
@@ -254,7 +254,18 @@ def calculate_annuity_schedule(
         })
         year += 1
 
-    if today > expiry:
+    # 존속기간이 끝났어도 만료 전에 미납한 연차의 추가납부·회복 기간이 남아 있으면 그 기한을 보여 준다
+    # (회복되면 만료일까지의 권리가 되살아나 그 기간의 침해 손해배상 등에 영향)
+    window_open = False
+    if schedule and today > expiry:
+        first = schedule[0]
+        if first["restoration_regime"] == "undetermined":
+            window_open = True
+        else:
+            # 정당한 사유 경로(사유 소멸일 기준)는 사실관계가 필요하므로 여기서는 확정 기한만 본다
+            ends = [first["late_payment_until"], first["supplementation_until"], first["restoration_until"]]
+            window_open = today <= max(date.fromisoformat(e) for e in ends if e)
+    if today > expiry and not window_open:
         schedule = []
         status = f"존속기간 만료 — 계산상 만료일 {expiry.isoformat()}. 실제 권리 이력은 등록원부로 확인하십시오."
     elif not schedule:
@@ -287,6 +298,9 @@ def calculate_annuity_schedule(
             status = "구법상 정당한 사유 회복 검토 — 사유 소멸일과 2개월·1년 한도를 확인하십시오."
         else:
             status = "연차료 미납으로 소멸했을 가능성이 큼 — 등록원부로 확인하십시오"
+        if today > expiry:
+            schedule = schedule[:1]
+            status += f" (존속기간은 {expiry.isoformat()} 만료 — 회복하면 만료일까지의 권리가 되살아남)"
 
     regimes = {row["restoration_regime"] for row in schedule}
     restoration_rules = [
@@ -318,6 +332,7 @@ def calculate_annuity_schedule(
 
 
 class PortfolioPatent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     patent_id: str = Field(..., min_length=1, description="관리번호 또는 등록번호")
     registration_date: date = Field(..., description="설정등록일")
     application_date: date = Field(..., description="출원일")
@@ -345,12 +360,16 @@ def check_portfolio_annuities(
     rows: List[Dict[str, Any]] = []
     for p in patents:
         p = p if isinstance(p, PortfolioPatent) else PortfolioPatent.model_validate(p)
-        r = calculate_annuity_schedule(
-            p.registration_date, p.application_date, p.paid_through_year, p.right_type, p.extension_days, as_of=today, upcoming=1,
-            additional_payment_expiry=p.additional_payment_expiry,
-            supplementation_expiry=p.supplementation_expiry,
-            supplementation_required=p.supplementation_required,
-        )
+        try:
+            r = calculate_annuity_schedule(
+                p.registration_date, p.application_date, p.paid_through_year, p.right_type, p.extension_days, as_of=today, upcoming=1,
+                additional_payment_expiry=p.additional_payment_expiry,
+                supplementation_expiry=p.supplementation_expiry,
+                supplementation_required=p.supplementation_required,
+            )
+        except ValueError as e:  # 한 건의 입력 오류로 전체 결과를 잃지 않게 그 건만 오류로 표시
+            rows.append({"patent_id": p.patent_id, "category": "입력 오류", "error": str(e), "due_date": None})
+            continue
         nxt = r["schedule"][0] if r["schedule"] else None
         if nxt is None:
             category = "존속기간 만료" if date.fromisoformat(r["expiry_date"]) < today else "납부 완료"
@@ -381,7 +400,7 @@ def check_portfolio_annuities(
             "status": r["status"],
         })
     order = {
-        "소멸 추정": 0, "회복 기한 검토": 1, "회복 신청 가능": 1, "회복 신청 검토": 1,
+        "입력 오류": 0, "소멸 추정": 0, "회복 기한 검토": 1, "회복 신청 가능": 1, "회복 신청 검토": 1,
         "추가납부기간": 2, "보전기간": 2, "임박": 3, "정상": 4, "납부 완료": 5, "존속기간 만료": 6,
     }
     rows.sort(key=lambda x: (order[x["category"]], x["due_date"] or "9999"))
@@ -406,6 +425,8 @@ def check_patent_rights_status(
     additional_payment_expiry: Optional[date] = None,
     supplementation_expiry: Optional[date] = None,
     supplementation_required: bool = False,
+    extension_days: Annotated[int, Field(ge=0, le=3650)] = 0,
+    refresh: bool = False,
 ) -> Dict[str, Any]:
     """특허번호로 서지·상태를 조회(번호 검증)한 뒤 존속기간 만료일과, 설정등록일·납부 연차를 주면 연차료 상태까지 정리합니다.
 
@@ -418,10 +439,12 @@ def check_patent_rights_status(
         additional_payment_expiry: 첫 미납 연차의 실제 추가납부기간 만료일
         supplementation_expiry: 첫 미납 연차의 실제 보전기간 만료일
         supplementation_required: 보전기간이 적용될 수 있는데 만료일을 모르면 true
+        extension_days: 존속기간 연장(허가 등에 따른 연장·등록지연 연장) 일수 — 등록원부로 확인한 값
+        refresh: True면 캐시를 무시하고 권리 상태를 다시 조회
     """
     from patent_law_mcp.tools.kipris_connector import fetch_patent_smart
 
-    patent = fetch_patent_smart(patent_identifier, number_type)
+    patent = fetch_patent_smart(patent_identifier, number_type, refresh=refresh)
     if not patent["found"]:
         return patent
 
@@ -449,9 +472,10 @@ def check_patent_rights_status(
         "patent": {k: patent.get(k) for k in ("title", "applicant", "application_number", "register_number", "source")},
         "reported_status": patent.get("register_status") or "미확인",
         "events": patent.get("events", []),
+        **({"cached": True, "cache_note": "캐시된 조회 결과입니다. 최신 상태는 refresh=true로 다시 조회하십시오."} if patent.get("cached") else {}),
     }
     if app_date:
-        result["term"] = calculate_patent_term(app_date, as_of=as_of)
+        result["term"] = calculate_patent_term(app_date, extension_days=extension_days, as_of=as_of)
     else:
         result["term"] = {"error": "출원일을 확인하지 못해 존속기간을 계산하지 않았습니다."}
 
@@ -462,7 +486,7 @@ def check_patent_rights_status(
         result["annuity"] = {"error": conflict}
     elif app_date and reg_date and paid_through_year is not None:
         result["annuity"] = calculate_annuity_schedule(
-            reg_date, app_date, paid_through_year, as_of=as_of,
+            reg_date, app_date, paid_through_year, extension_days=extension_days, as_of=as_of,
             additional_payment_expiry=additional_payment_expiry, supplementation_expiry=supplementation_expiry,
             supplementation_required=supplementation_required,
         )

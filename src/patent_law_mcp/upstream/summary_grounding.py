@@ -32,7 +32,8 @@ EFFECT_SECTION_RE = re.compile(
     r"(^##[ \t]*(?:기술\s*분야|발명\s*요약|농산업\s*활용|상용화\s*전망)[^\n]*\n)([\s\S]*?)(?=^##\s|\Z)", re.M
 )
 
-NUM = r"[0-9]+(?:[.,][0-9]+)*"
+# 앞이 숫자·소수점·쉼표면 시작하지 않는다: '1,100'의 '100'을 따로 잡지 않고, 긴 숫자열에서 역추적이 제곱으로 늘지 않게 함
+NUM = r"(?<![0-9.,])[0-9]+(?:[.,][0-9]+)*"
 RANGE = rf"{NUM}(?:\s*[~∼～〜\-–]\s*{NUM})?"
 EFFECT_VERB = r"(?:절감|감소|감축|저감|향상|증가|증대|개선|단축|방지|억제|줄|높|낮|늘|상승|하락|제고|축소|완화|경감)"
 QUALIFIER = r"(?:이상|이하|가량|내외|정도|수준|까지|가까이|남짓)"
@@ -149,7 +150,8 @@ def strip_unsupported_effect_figures(summary: str, src: Optional[GroundingSource
         def other(m: re.Match) -> str:
             nonlocal changed
             rng, unit = m.group(1), m.group(2)
-            figure = re.compile(rf"{re.escape(rng)}\s*{re.escape(unit)}")
+            # '100원'이 '1,100원'에, '3시간'이 '13시간'에 걸리지 않게 앞 숫자 경계를 둔다
+            figure = re.compile(rf"(?<![0-9.,]){re.escape(rng)}\s*{re.escape(unit)}")
             supported = any(
                 figure.search(excerpt)
                 and re.search(EFFECT_VERB, excerpt)

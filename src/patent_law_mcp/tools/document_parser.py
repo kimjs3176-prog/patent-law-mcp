@@ -91,7 +91,7 @@ def _extract_claims(text: str) -> List[Dict[str, Any]]:
     return claims
 
 
-def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20)]) -> Dict[str, Any]:
+def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20, max_length=500_000)]) -> Dict[str, Any]:
     """공보 텍스트나 명세서에서 발명의 명칭·출원/등록/공개번호·출원인(특허권자)·IPC·초록·청구항을 분해합니다.
 
     지원 형식: 등록/공개특허공보 복사본("(54) 발명의 명칭", "(57) 요 약", "청구항 1"),

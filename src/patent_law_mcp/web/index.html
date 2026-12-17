@@ -301,7 +301,7 @@ footer .links{display:flex;gap:16px;flex-wrap:wrap}
     box.appendChild(pill(open ? "ok" : "warn", open ? "운영 중 · 공개" : "운영 중 · " + d.auth));
     if (d.tool_count) { box.appendChild(pill("", "도구 " + d.tool_count + "개")); document.getElementById("tool-count").textContent = "도구 " + d.tool_count + "개"; }
     if (d.source_text_verified_on) { box.appendChild(pill("", "원문 대조 " + d.source_text_verified_on)); document.getElementById("verified-on").textContent = "(최근 기준선 대조일 " + d.source_text_verified_on + ")"; }
-    box.appendChild(pill(d.law_oc ? "" : "warn", d.law_oc ? "법령 조문 조회 가능" : "법령 조문 조회 꺼짐"));
+    box.appendChild(pill("", d.law_oc ? "법령 조문 조회 (Open API)" : "법령 조문 조회 (법제처 MCP 경유)"));
     var kp = pill("", d.kipris_api_key ? "특허 검색: KIPRIS(서버 키)" : "특허 검색: Google Patents · 내 KIPRIS 키 사용 가능");
     var a = document.createElement("a"); a.href = "#kipris"; a.style.textDecoration = "none"; a.appendChild(kp); kp = a;
     box.appendChild(kp);

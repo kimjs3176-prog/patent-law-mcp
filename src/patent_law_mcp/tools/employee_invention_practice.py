@@ -11,7 +11,7 @@ from fractions import Fraction
 from decimal import Decimal
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from patent_law_mcp.policies.policy_manager import PolicyManager, ProfileName, policy_for, policy_manager
 from patent_law_mcp.tools.contract_practice import require_choice
@@ -157,6 +157,7 @@ def apply_compensation_reduction(
 
 
 class InventorShare(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, description="발명자 이름")
     share_rate: float = Field(..., gt=0, le=1, description="기여 지분 (0~1 소수, 예: 0.7)")
     employment_status: EmploymentStatus = Field("employed", description="수령 시점 신분: employed(재직) / retired(퇴직)")
@@ -273,7 +274,7 @@ def calculate_disposal_compensation(
                 row["estimated_tax_krw"] = int(round(income_tax * (1 + tax["local_income_tax_ratio"])))
                 row["tax_note"] = f"한계세율 {s.marginal_income_tax_rate:.0%} + 지방소득세로 추정. 실제 세액은 급여 원천징수·연말정산에서 확정"
             else:
-                row["estimated_tax_krw"] = None
+                row["estimated_tax_krw"] = None if taxable else 0
                 row["tax_note"] = "과세분은 다른 근로소득과 합산해 원천징수·연말정산 (세액 추정은 marginal_income_tax_rate 입력 시)" if taxable else "전액 비과세"
         else:
             row["income_type"] = "기타소득 (퇴직 후 수령)"
@@ -441,7 +442,7 @@ def evaluate_exclusive_renewal(
     only_licensee_can_practice: bool = False,
     inventor_info_unavailable: bool = False,
     revenue_insufficient_for_period: bool = False,
-    has_commercialization_record_or_effort: bool = True,
+    has_commercialization_record_or_effort: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """국유특허 전용실시계약의 갱신 가능성을 고시 제10조(발명진흥법 제10조의2)에 따라 검토합니다.
 
@@ -454,7 +455,8 @@ def evaluate_exclusive_renewal(
         only_licensee_can_practice: 전용실시권자의 기술·설비가 아니면 실시하기 어려운지 (제4호)
         inventor_info_unavailable: 발명자 이직·퇴직으로 관련 정보를 다른 자에게 제공할 수 없는지 (제5호)
         revenue_insufficient_for_period: 사업화수익이 전용실시기간에 비해 부족하다고 인정되는지 (제2항)
-        has_commercialization_record_or_effort: 사업화 실적이 있거나 사업화 노력을 계속했는지 (제3항 전제 요건)
+        has_commercialization_record_or_effort: 사업화 실적이 있거나 사업화 노력을 계속했는지 (제3항 전제 요건).
+            모르면 비워 두십시오 — 갱신 사유가 있어도 '판단보류'로 답합니다
     """
     if cumulative_commercial_revenue_krw < 0 or cumulative_investment_krw < 0:
         raise ValueError("수익과 투자 비용은 0 이상이어야 합니다.")
@@ -478,18 +480,26 @@ def evaluate_exclusive_renewal(
         grounds[0] += f" — 수익 {cumulative_commercial_revenue_krw:,}원 < 투자 {cumulative_investment_krw:,}원"
 
     on_time = expiry_days_remaining >= deadline
-    if not has_commercialization_record_or_effort:
-        assessment = "갱신 불가 — 사업화 실적이나 계속된 사업화 노력이 있어야 합니다 (제10조 제3항)"
+    missing: List[str] = []
+    if has_commercialization_record_or_effort is False:
+        decision, assessment = "부적격", "갱신 불가 — 사업화 실적이나 계속된 사업화 노력이 있어야 합니다 (제10조 제3항)"
     elif not on_time:
-        assessment = "신청 기한 경과 (제10조 제4항)"
+        decision, assessment = "부적격", "신청 기한 경과 (제10조 제4항)"
+    elif not grounds and not revenue_insufficient_for_period:
+        decision, assessment = "부적격", "갱신 사유 없음 (제10조 제1항 각 호에 해당하지 않음)"
+    elif has_commercialization_record_or_effort is None:
+        missing.append("has_commercialization_record_or_effort")
+        decision = "판단보류"
+        assessment = "갱신 사유는 있으나 사업화 실적·계속된 사업화 노력 여부(제10조 제3항 전제 요건)를 확인해야 결론을 낼 수 있음"
     elif grounds:
-        assessment = "갱신 사유 충족 (제10조 제1항)"
-    elif revenue_insufficient_for_period:
-        assessment = "제1항 사유는 없으나 사업화수익이 기간에 비해 부족 — 발명기관·수탁기관 협의 후 갱신 허락 가능 (제10조 제2항)"
+        decision, assessment = "적격", "갱신 사유 충족 (제10조 제1항)"
     else:
-        assessment = "갱신 사유 없음 (제10조 제1항 각 호에 해당하지 않음)"
+        decision = "조건부"
+        assessment = "제1항 사유는 없으나 사업화수익이 기간에 비해 부족 — 발명기관·수탁기관 협의 후 갱신 허락 가능 (제10조 제2항)"
 
     return {
+        "decision": decision,
+        **({"missing_fields": missing} if missing else {}),
         "assessment": assessment,
         "regulatory_basis": f"{art['exclusive_renewal']} (전용실시계약의 갱신)",
         "verified_renewal_grounds": grounds,

@@ -18,7 +18,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 from pydantic import Field
 
 from patent_law_mcp.config import today_kst
-from patent_law_mcp.tools.deadlines import holiday_name
+from patent_law_mcp.tools.deadlines import adjust_for_holidays, holiday_name
 from patent_law_mcp.policies.policy_manager import PolicyManager, policy_for, policy_manager
 from patent_law_mcp.tools.employee_invention_practice import (
     InventorShare, ReductionGround, apply_compensation_reduction, allocate_pool, share_percent, validate_shares,
@@ -196,6 +196,7 @@ def calculate_registration_compensation(
     number_of_rights: Annotated[int, Field(ge=1, le=100)] = 1,
     reduction_ground: ReductionGround = "none",
     withhold_all: bool = False,
+    rights_already_paid: Annotated[Optional[int], Field(ge=0, le=100)] = None,
 ) -> Dict[str, Any]:
     """국가직무발명특허권등 등록보상금 상한을 발명자 지분대로 나눕니다 (영 제16조).
 
@@ -207,6 +208,8 @@ def calculate_registration_compensation(
         reduction_ground: 고시 별표 1 감액 사유 — "none", "unauthorized_filing_after_report"(전액 미지급),
             "unreported_own_filing"(전액 미지급 또는 50%), "confidentiality_breach"(50%)
         withhold_all: unreported_own_filing에서 전액 미지급을 택하면 True
+        rights_already_paid: number_of_rights 중 같은 직무발명으로 이미 등록보상금을 받은 권리 수
+            (권리가 여럿이고 already_paid_for_same_invention=True이면 필요)
     """
     pm = _national()
     art = pm.articles
@@ -220,11 +223,21 @@ def calculate_registration_compensation(
         "regulatory_basis": f"{art['registration_compensation']} 제1항 (각 권리마다 {per_right:,}원 범위에서 예산 등을 고려해 고시로 정함)",
         "legal_audit_basis": pm.audit_block("감액") if reduction_ground != "none" else pm.audit_block("등록보상금 쟁점"),
     }
-    if already_paid_for_same_invention:
-        return {**base, "payable": False, "total_compensation_krw": 0,
-                "reason": f"등록보상금은 동일한 직무발명에 대하여 한 번만 지급합니다 ({art['registration_compensation']} 제2항)."}
+    once_rule = f"등록보상금은 동일한 직무발명에 대하여 한 번만 지급합니다 ({art['registration_compensation']} 제2항)."
+    paid = rights_already_paid or 0
+    if already_paid_for_same_invention and rights_already_paid is None:
+        if number_of_rights > 1:
+            # 서로 다른 직무발명의 권리 묶음이면 일부만 이미 받았을 수 있다 — 전부 0원으로 단정하지 않는다
+            return {**base, "decision": "판단보류", "payable": None, "total_compensation_krw": None,
+                    "missing_fields": ["rights_already_paid"],
+                    "reason": f"{number_of_rights}개 권리 중 이미 등록보상금을 받은 권리 수를 알려 주십시오. {once_rule}"}
+        paid = 1
+    if paid > number_of_rights:
+        raise ValueError("rights_already_paid는 number_of_rights보다 클 수 없습니다.")
+    if paid == number_of_rights:
+        return {**base, "decision": "부적격", "payable": False, "total_compensation_krw": 0, "reason": once_rule}
 
-    pool = per_right * number_of_rights
+    pool = per_right * (number_of_rights - paid)
     reduce_ratio, reduction = apply_compensation_reduction(pm, reduction_ground, withhold_all)
     if reduction:
         reduction["before_reduction_krw"] = pool
@@ -236,6 +249,7 @@ def calculate_registration_compensation(
         "amount_is_upper_bound": True,
         "total_compensation_krw": pool,
         **({"reduction": reduction} if reduction else {}),
+        **({"rights_already_paid": paid, "payable_rights": number_of_rights - paid, "once_rule": once_rule} if paid else {}),
         "payment_table": [
             {"inventor_name": s.name, "share_rate": share_percent(s.share_rate), "compensation_krw": p} for s, p in zip(shares, payouts)
         ],
@@ -377,7 +391,10 @@ def plan_national_disposal(
             if free_ground is not None
             else "처분 내용과 처분보상금 지급 사항을 발명기관의 장에게 통지 → 발명기관의 장이 발명자에게 통지 (영 제14조 제1항·제2항)"
         )
-    if disposal_type == "exclusive":
+    if disposal_type == "exclusive" and free_ground is not None:
+        steps.append(f"무상 처분이라 최소실시료 납부 단계 없음 — 무상 사유(영 제10조 제2항 제{free_ground}호) 근거 서류를 계약 서류에 첨부")
+        steps.append(f"전용실시권 설정등록 ({art['exclusive_license_registration']})")
+    elif disposal_type == "exclusive":
         steps.append(f"최소실시료 {excl['minimum_royalty_amount']:,}원 이상을 계약일부터 {excl['payment_deadline_days']}일 이내 납부 ({art['exclusive_minimum_royalty']})")
         steps.append(f"전용실시권 설정등록 ({art['exclusive_license_registration']})")
 
@@ -474,7 +491,8 @@ def get_trustee_obligations(
     for year in (today.year - 1, today.year, today.year + 1):
         for q in range(1, 5):
             quarter_end = date(year, q * 3, calendar.monthrange(year, q * 3)[1])
-            due = _add_months(quarter_end.replace(day=1), 1).replace(day=day)
+            # 기한 말일이 토·공휴일이면 다음 날로 (민법 제161조, 같은 도구의 다른 기한 계산과 같은 규칙)
+            due = adjust_for_holidays(_add_months(quarter_end.replace(day=1), 1).replace(day=day))["date"]
             reports.append({"quarter": f"{year}년 {q}분기", "quarter_end": quarter_end, "due": due})
     upcoming = [r for r in reports if r["due"] >= today][:4]
     last_quarter = max((r for r in reports if r["quarter_end"] < today), key=lambda r: r["quarter_end"])
@@ -520,7 +538,7 @@ def get_trustee_obligations(
     if organization_change_date:
         result["change_notice_due"] = {
             "change_date": organization_change_date.isoformat(),
-            "deadline": (organization_change_date + timedelta(days=ob["change_notice_days"])).isoformat(),
+            "deadline": adjust_for_holidays(organization_change_date + timedelta(days=ob["change_notice_days"]))["date"].isoformat(),
             "basis": f"변경일부터 {ob['change_notice_days']}일 이내 서면 통보 ({art['trustee_change_notice']})",
         }
     if disposal_income_krw is not None:

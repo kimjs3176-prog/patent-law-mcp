@@ -163,8 +163,8 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
     await step(s, "미활용 특허 무상실시", "evaluate_unutilized_free_license", {"registration_years_elapsed": 4, "applicant_scale": "sme", "has_prior_license": False, "has_joint_patentee": False},
                lambda e, d: ok(not e and d["eligible_for_free_license"] and "2%로" in d["subsequent_terms"]["sme_preferential_rate"], str(d)[:120]))
     await step(s, "전용실시 갱신 (제5호 사유)", "evaluate_exclusive_renewal",
-               {"cumulative_commercial_revenue_krw": 10, "cumulative_investment_krw": 5, "expiry_days_remaining": 40, "inventor_info_unavailable": True},
-               lambda e, d: ok(not e and d["assessment"].startswith("갱신 사유 충족"), d.get("assessment", "")))
+               {"cumulative_commercial_revenue_krw": 10, "cumulative_investment_krw": 5, "expiry_days_remaining": 40, "inventor_info_unavailable": True, "has_commercialization_record_or_effort": True},
+               lambda e, d: ok(not e and d["decision"] == "적격" and d["assessment"].startswith("갱신 사유 충족"), d.get("assessment", "")))
     await step(s, "정책 기준값 조회", "get_policy_table", {},
                lambda e, d: ok(not e and d["metadata"]["notice_id"] == "지식재산처고시 제2025-4호", str(d)[:80]))
 

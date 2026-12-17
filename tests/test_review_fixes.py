@@ -16,9 +16,14 @@ from test_practice_tools import GOOD_CONTRACT
 
 
 # ---------------------------------------------------------------- 번호 해석
-def test_kr_13_digit_kind_a_is_publication():
+def test_kr_13_digit_kind_a_is_application_in_auto_mode():
+    # Google 특허는 출원번호를 KR1020080119257A로 적는다 — auto에서는 출원번호로 본다
     num = parse_kr_patent_number("KR1020100062402A")
-    assert (num.kind, num.google_id) == ("publication", "KR20100062402A")
+    assert num.kind == "application"
+    pub = parse_kr_patent_number("KR1020100062402A", "publication")
+    assert (pub.kind, pub.google_id) == ("publication", "KR20100062402A")
+    short = parse_kr_patent_number("KR20100062402A")
+    assert (short.kind, short.google_id) == ("publication", "KR20100062402A")
 
 
 # ---------------------------------------------------------------- 공용 캐시
