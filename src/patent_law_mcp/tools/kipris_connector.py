@@ -54,10 +54,16 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
     m = re.fullmatch(r"KR(\d+)([AB]\d?)", raw)
     if m:
         digits, kind_code = m.groups()
-        # 종류 코드가 번호 종류를 정한다: B = 등록공보, A = 공개공보 (KR1020100062402A도 공개번호)
-        inferred = "registration" if kind_code.startswith("B") else "publication"
-        if inferred == "publication" and len(digits) == 11:
-            digits = "10" + digits
+        # B = 등록공보. A는 공개공보지만 Google 특허는 출원번호도 KR1020080119257A처럼 13자리+A로 적으므로
+        # 13자리+A는 auto에서 출원번호로 본다 (공개번호면 number_type="publication"으로 지정)
+        if kind_code.startswith("B"):
+            inferred = "registration"
+        elif len(digits) == 13:
+            inferred = "application"
+        else:
+            inferred = "publication"
+            if len(digits) == 11:
+                digits = "10" + digits
         if number_type == "auto":
             number_type = inferred
     else:

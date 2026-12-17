@@ -92,6 +92,11 @@ def _search(query: str, target: str, display: int) -> List[Dict[str, Any]]:
     } for r in rows]
 
 
+def _normalize_law_name(name: str) -> str:
+    """법령명의 가운뎃점은 공식 표기 'ㆍ'(U+318D)로 맞춘다: '처분·관리'로 적어도 '처분ㆍ관리'와 같은 법령으로 찾는다."""
+    return re.sub(r"[·・‧•･]", "ㆍ", name.strip())
+
+
 def search_laws(
     query: Annotated[str, Field(min_length=1, max_length=100)],
     kind: Literal["law", "admrul"] = "law",
@@ -104,6 +109,7 @@ def search_laws(
         kind: "law"(법률·대통령령·부령) 또는 "admrul"(행정규칙: 고시 등)
         page_size: 결과 건수
     """
+    query = _normalize_law_name(query)
     if not _oc():
         if kind != "law":
             return _need_oc()
@@ -111,6 +117,10 @@ def search_laws(
     try:
         rows = _search(query, kind, page_size)
     except LookupError as e:
+        if kind == "law":  # 인증키 거부·접속 실패 시 인증키 없는 법제처 MCP로 한 번 더 찾는다
+            fallback = _search_via_law_mcp(query, page_size)
+            if fallback.get("found"):
+                return fallback | {"note": f"Open API 조회 실패({e})로 법제처 국가법령정보 MCP 결과를 보여 줍니다."}
         return {"found": False, "error": str(e)}
     return {"found": bool(rows), "source": "국가법령정보 공동활용 Open API", "query": query, "kind": kind, "results": rows}
 
@@ -158,7 +168,8 @@ def _returned_article_codes(data: Dict[str, Any], text: str) -> List[str]:
         if raw is None or raw == "":
             continue
         label = str(raw).strip()
-        branch = str(data.get("조문가지번호") or "").strip()
+        # 법제처 MCP는 '가지번호', Open API는 '조문가지번호'로 준다
+        branch = str(data.get("조문가지번호") or data.get("가지번호") or "").strip()
         if key == "조문번호" and branch.isdigit() and int(branch) and "의" not in label:
             label += f"의{branch}"
         identities.append(label)
@@ -252,8 +263,7 @@ def get_law_article(
         article: 조문 번호 (예: "제100조", "15의2", "88")
     """
     jo = article_code(article)
-    # 법령명의 가운뎃점은 공식 표기 'ㆍ'(U+318D)로 맞춘다: '처분·관리'로 적어도 '처분ㆍ관리'와 같은 법령으로 찾는다
-    law_name = re.sub(r"[·・‧•･]", "ㆍ", law_name.strip())
+    law_name = _normalize_law_name(law_name)
     if not _oc():
         return _article_via_law_mcp(law_name, jo)
     compact_name = re.sub(r"\s+", "", law_name)
@@ -274,6 +284,10 @@ def get_law_article(
             }
         data = _get_json("lawService.do", {"target": "law", "MST": law["mst"], "JO": jo})
     except LookupError as e:
+        # 인증키 거부·접속 실패 시 인증키 없는 법제처 MCP로 한 번 더 찾는다
+        fallback = _article_via_law_mcp(law_name, jo)
+        if fallback.get("found"):
+            return fallback | {"note": f"Open API 조회 실패({e})로 법제처 국가법령정보 MCP 결과를 보여 줍니다."}
         return {"found": False, "error": str(e)}
 
     body = data.get("법령") or {}

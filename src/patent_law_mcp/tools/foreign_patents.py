@@ -37,6 +37,9 @@ def parse_foreign_number(identifier: str) -> ForeignNumber:
     raw = identifier.strip().upper()
     if raw.startswith("PCT"):
         raise ValueError("PCT 출원번호(PCT/KR2020/...)로는 조회할 수 없습니다. 국제공개번호(WO2020123456 등)를 입력하십시오.")
+    if re.match(r"^US\s*\d{2}\s*/\s*\d{3},?\d{3}$", raw):
+        # "US 12/345,678"은 미국 출원 일련번호(serial no.)이지 등록번호가 아니다
+        raise ValueError("US 12/345,678 형식은 미국 출원번호(serial no.)라 조회할 수 없습니다. 등록번호(US10000000B2) 또는 공개번호(US 2020/0123456)를 입력하십시오.")
     m = _FOREIGN_RE.match(raw)
     if not m or m.group(1) not in _SUPPORTED:
         raise ValueError(f"'{identifier}'은(는) 지원하지 않는 번호 형식입니다. 예: US10000000B2, US20200123456A1, EP1000000B1, WO2020123456A1")

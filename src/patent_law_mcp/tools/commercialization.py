@@ -57,14 +57,14 @@ def evaluate_patent_commercialization(
     filing_date: Optional[str] = None,
     registration_number: Optional[str] = None,
     registration_date: Optional[str] = None,
-    abstract: Optional[str] = None,
+    abstract: Annotated[Optional[str], Field(max_length=50_000)] = None,
     claims_count: Annotated[Optional[int], Field(ge=0)] = None,
-    summary_text: Optional[str] = None,
-    technology_reason: Optional[str] = None,
-    market_reason: Optional[str] = None,
-    business_reason: Optional[str] = None,
-    trl_reason: Optional[str] = None,
-    analysis: Optional[str] = None,
+    summary_text: Annotated[Optional[str], Field(max_length=50_000)] = None,
+    technology_reason: Annotated[Optional[str], Field(max_length=10_000)] = None,
+    market_reason: Annotated[Optional[str], Field(max_length=10_000)] = None,
+    business_reason: Annotated[Optional[str], Field(max_length=10_000)] = None,
+    trl_reason: Annotated[Optional[str], Field(max_length=10_000)] = None,
+    analysis: Annotated[Optional[str], Field(max_length=10_000)] = None,
     as_of: Optional[date] = None,
 ) -> Dict[str, Any]:
     """특허 기술사업화 평가: 기술성·시장성·사업성 점수(55~95), 총점, TRL과 근거를 고정 양식 보고서(report_markdown)로 만듭니다.
@@ -108,7 +108,12 @@ def evaluate_patent_commercialization(
     notes: List[str] = []
     ipc = [c.strip() for c in (ipc_codes or []) if c and c.strip()]
     if not ipc and cpc_codes:
-        ipc = [c.strip() for c in cpc_codes if c and c.strip() and not c.strip().upper().startswith("Y")]
+        # Y 섹션(태깅)과 2000번대 메인그룹(A23V2002/00 같은 부가 인덱싱 코드)은 분류가 아니므로 뺀다
+        ipc = [
+            c.strip() for c in cpc_codes
+            if c and c.strip() and not c.strip().upper().startswith("Y")
+            and not ((m := re.match(r"^[A-H]\d{2}[A-Z]\s*(\d+)\s*/", c.strip().upper())) and int(m.group(1)) >= 2000)
+        ]
         if ipc:
             notes.append(f"IPC가 없어 CPC {', '.join(ipc)}를 IPC 대신 썼습니다 (서브클래스까지 같은 체계).")
 
@@ -191,7 +196,7 @@ def evaluate_patent_commercialization(
         # 점수는 체크리스트·V-RAY로만 정한다. 근거 문장이 점수보다 강하게 말하면 점수를 올리지 않고 문장을 낮춘다
         # (원본 모델의 enforce_consistency는 문구로 점수를 올리므로 쓰지 않음)
         text = cs.soften_if_overclaim(scores[axis], reasons_in[axis])
-        if cs.enforce_consistency(scores[axis], reasons_in[axis]) != scores[axis]:
+        if text != reasons_in[axis]:
             adjustments.append(f"{cs.AXIS_LABEL[axis]} 근거 문장의 강한 긍정 표현이 점수 {scores[axis]}점과 맞지 않아 표현을 낮췄습니다 (점수는 유지)")
         reasons[axis] = cs.uplift_if_underclaim(scores[axis], text)
     total = cs.total_score(scores["technology"], scores["market"], scores["business"])

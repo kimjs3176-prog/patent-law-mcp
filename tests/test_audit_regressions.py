@@ -34,7 +34,7 @@ def test_foreign_rights_do_not_use_korean_calculators(monkeypatch, identifier, c
     patent = {"found": True, "application_date": "2020-01-01", "register_date": "2021-01-01"}
     if country:
         patent["country"] = country
-    monkeypatch.setattr(kipris_connector, "fetch_patent_smart", lambda *args: patent)
+    monkeypatch.setattr(kipris_connector, "fetch_patent_smart", lambda *args, **kwargs: patent)
     term, annuity = Mock(), Mock()
     monkeypatch.setattr(deadlines, "calculate_patent_term", term)
     monkeypatch.setattr(deadlines, "calculate_annuity_schedule", annuity)

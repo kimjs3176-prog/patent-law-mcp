@@ -151,7 +151,7 @@ def test_unknown_tool_argument_is_rejected():
         }))
     ok = asyncio.run(mcp.call_tool("evaluate_exclusive_renewal", {
         "cumulative_commercial_revenue_krw": 9, "cumulative_investment_krw": 5, "expiry_days_remaining": 40,
-        "followup_research_or_regulatory_tests": True,
+        "followup_research_or_regulatory_tests": True, "has_commercialization_record_or_effort": True,
     }))
     assert "갱신 사유 충족" in str(ok)
     tools = asyncio.run(mcp.list_tools())

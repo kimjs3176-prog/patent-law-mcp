@@ -95,7 +95,7 @@ def test_rights_status_uses_verified_fetch(fake_http):
 
 
 def test_conflicting_registration_dates_stop_calculation(monkeypatch):
-    monkeypatch.setattr("patent_law_mcp.tools.kipris_connector.fetch_patent_smart", lambda *_: {
+    monkeypatch.setattr("patent_law_mcp.tools.kipris_connector.fetch_patent_smart", lambda *_, **__: {
         "found": True, "register_date": "20230101", "application_date": "20220101",
     })
     r = check_patent_rights_status("10-1070281", registration_date=date(2023, 1, 2), paid_through_year=3)

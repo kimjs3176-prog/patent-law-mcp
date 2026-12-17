@@ -44,7 +44,7 @@ def _status() -> dict:
         "auth": "Bearer 토큰" if token_set else ("없음 (공개)" if anonymous else "미설정 — /mcp 요청이 거부됩니다"),
         "kipris_api_key": bool(os.environ.get("KIPRIS_API_KEY", "").strip()),
         "law_oc": bool(os.environ.get("LAW_OC", "").strip()),
-        "profile": os.environ.get("PATENT_LAW_MCP_PROFILE", "national"),
+        "profile": _effective_profile(),
         "tool_count": _tool_count(),
         "source_text_verified_on": _baseline_verified_on(),
     }
@@ -68,9 +68,20 @@ async def _send_html(send) -> None:
     await send({"type": "http.response.body", "body": INDEX_HTML})
 
 
-async def _send_json(send, status: int, body: dict) -> None:
+def _effective_profile() -> str:
+    """정책 파일 덮어쓰기(PATENT_LAW_MCP_POLICY_FILE)까지 반영한 실제 적용 프로파일."""
+    from patent_law_mcp.policies.policy_manager import policy_manager
+
+    try:
+        return policy_manager.profile
+    except Exception as e:  # noqa: BLE001
+        return f"설정 오류 ({type(e).__name__}) — PATENT_LAW_MCP_PROFILE·PATENT_LAW_MCP_POLICY_FILE 확인"
+
+
+async def _send_json(send, status: int, body: dict, headers: list | None = None) -> None:
     await send({"type": "http.response.start", "status": status, "headers": [
         (b"content-type", b"application/json; charset=utf-8"), (b"cache-control", b"no-store"), (b"vary", b"Accept"),
+        *(headers or []),
     ]})
     await send({"type": "http.response.body", "body": json.dumps(body, ensure_ascii=False).encode()})
 
@@ -95,6 +106,10 @@ async def mcp_app(scope, receive, send):
         return
     if path not in MCP_PATHS:
         await _send_json(send, 404, {"error": "not found", "mcp_endpoint": "/mcp"})
+        return
+    if scope.get("method") == "GET":
+        # 무상태(stateless) 모드에는 서버→클라이언트 SSE 스트림이 없다. 응답 없이 60초를 기다리지 않게 바로 405를 준다
+        await _send_json(send, 405, {"error": "method not allowed", "hint": "MCP 요청은 POST로 보내십시오"}, headers=[(b"allow", b"POST, DELETE")])
         return
     # 사용자가 커넥터 요청 헤더(x-api-key)로 보낸 본인 KIPRIS 키는 이 요청 처리 동안만 쓴다 (저장·기록하지 않음)
     user_key = dict(scope.get("headers") or []).get(b"x-api-key", b"").decode("latin-1").strip()

@@ -92,7 +92,7 @@ WRITING_RULES = [
     "TRL 근거는 1문장, 'TRL n으로 판단된다' 또는 'TRL n 수준이다'를 포함",
     "종합 의견(analysis)은 요약서를 압축한 정확히 2문장 (강점·활용 가능성 / 유의점·기대효과)",
     "모든 문장은 해라체('~다.')로 끝내고 합쇼체('~합니다') 금지",
-    "강한 긍정 표현('우수·탁월·광범위·수요 명확' 등)은 그 항목을 80점 이상으로, 최상급('매우 우수·독보적' 등)은 85점 이상으로 올림 — 점수에 맞는 어조로 쓸 것",
+    "점수는 체크리스트·V-RAY로만 정하며 문구로 올리지 않음. 점수보다 강한 긍정 표현('우수·탁월·광범위·수요 명확' 등은 80점, '매우 우수·독보적' 등은 85점 기준)은 도구가 낮춰 고침 — 점수에 맞는 어조로 쓸 것",
 ]
 
 
@@ -122,11 +122,12 @@ def stage_from_trl(trl: int) -> Dict[str, Any]:
 
 
 def parse_patent_date(value: Optional[str]) -> Optional[date]:
-    digits = re.sub(r"[^0-9]", "", str(value or ""))
-    if len(digits) < 8:
+    """'2010-01-12', '20100112', '2010.1.12', '2008. 1. 5.'처럼 적은 첫 날짜를 읽습니다 (뒤의 괄호 속 날짜는 무시)."""
+    m = re.search(r"(?<!\d)((?:19|20)\d{2})(?:[.\-/년]\s*|\s+)?(\d{1,2})(?:[.\-/월]\s*|\s+)?(\d{1,2})(?!\d)", str(value or ""))
+    if not m:
         return None
     try:
-        return date(int(digits[:4]), int(digits[4:6]), int(digits[6:8]))
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     except ValueError:
         return None
 
