@@ -25,7 +25,7 @@ def is_english(text: str) -> bool:
 _TRANSITION_RE = re.compile(
     r"[;；]?\s*(?:을|를)?\s*(?:유효\s*성분으로\s*)?"
     r"(?:포함하여\s*(?:이루어지는|이루어진|구성되는|구성된)|(?:포함|구비|함유)하(?:는|고|며)|(?:포함|구비|함유)한)(?![가-힣])"
-    r"|(?:으로|로)\s*(?:이루어진|이루어지는|구성된|구성되는)"
+    r"|(?:으로|로)\s*(?:이루어진|이루어지는|구성된|구성되는)(?!\s*(?:군|그룹))"  # "A 및 B로 이루어진 군"은 선택지 나열
 )
 # "~를 구비하고, 상기 …인 것을 특징으로 하는 X": 이 연결형 뒤는 특징부
 _LINKING_RE = re.compile(r"하(?:고|며)$")
@@ -61,6 +61,8 @@ def is_dependent_claim(claim: str) -> bool:
 
 def _split_inline_list(body: str) -> List[str]:
     """세미콜론 없이 "A, B 및 C" / "A와, B와, C"로 나열한 구성요소를 나눕니다. 나열이 아니면 그대로 둡니다."""
+    if re.search(r"(?:군|그룹)(?:으로부터|에서|중)|중에서\s*선택|선택(?:된|되는)|또는", body):
+        return [body]  # 선택지(마쿠쉬) 나열은 하나만 있으면 되므로 각각을 필수 구성요소로 나누지 않는다
     parts = [p.strip() for p in re.split(r"[,，]\s*(?!\d)", body) if p.strip()]
     if len(parts) < 2 or any(_CLAUSE_END_RE.search(p) for p in parts[:-1]):
         return [body]
@@ -104,7 +106,7 @@ def split_claim_elements(claim: str) -> Tuple[List[str], str]:
     chunks = re.split(r"[;；]", body)
     for p in chunks if len([c for c in chunks if c.strip()]) > 1 or not matches else _split_inline_list(body.strip(" ;；")):
         p = re.sub(r"^(?:및|또는)\s+", "", p.strip(" ,"))
-        if len(p) >= 2:
+        if len(p) >= 2 or re.fullmatch(r"[가-힣]", p):  # '쌀', '물' 같은 한 글자 원료
             parts.append(p)
 
     # "~를 포함하고, (특징부)하는 것을 특징으로 하는 X": 특징부는 구성요소, X가 청구 대상

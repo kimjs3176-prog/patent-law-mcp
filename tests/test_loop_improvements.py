@@ -416,3 +416,22 @@ def test_commercialization_checks_quotes_against_source():
     assert fake["unmatched_evidence"] == ["T-A1"] and "잠정치" in fake["report_markdown"]
     assert fake["total_score"] == ok["total_score"]  # 대조 결과는 표시만 하고 점수 규칙은 바꾸지 않는다
     assert "대조 전" in run("매출이 300% 증가하였다")["evidence_status"]
+
+
+@pytest.mark.parametrize("claim, elements", [
+    ("쌀, 보리 및 밀로 이루어진 군으로부터 선택되는 하나 이상을 포함하는 조성물", ["쌀, 보리 및 밀로 이루어진 군으로부터 선택되는 하나 이상"]),
+    ("쌀가루, 찹쌀가루 또는 이들의 혼합물을 포함하는 떡", ["쌀가루, 찹쌀가루 또는 이들의 혼합물"]),
+    ("흑미를 에탄올, 메탄올 및 물 중에서 선택된 용매로 추출하는 단계를 포함하는 방법", ["흑미를 에탄올, 메탄올 및 물 중에서 선택된 용매로 추출하는 단계"]),
+    ("쌀, 물, 및 설탕을 포함하는 떡", ["쌀", "물", "설탕"]),
+])
+def test_alternatives_are_not_split_into_required_elements(claim, elements):
+    from patent_law_mcp.tools.claim_utils import split_claim_elements
+
+    assert split_claim_elements(claim)[0] == elements
+
+
+def test_korean_month_period_and_calendar_day():
+    from patent_law_mcp.tools.contract_practice import _durations_days, _durations_months
+
+    assert _durations_months("계약일부터 삼개월 이내") == [3]
+    assert _durations_days("삼월 이십일까지") == []

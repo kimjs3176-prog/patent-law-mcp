@@ -283,6 +283,9 @@ def _durations_months(sentence: str, suffix: str = "") -> List[int]:
     for m in re.finditer(r"(?<![가-힣])([일이삼사오육칠팔구십]{1,3})\s*년(?:간)?(?![가-힣]*도)" + suffix, sentence):
         if n := _ko_number(m.group(1)):
             out.append(n * 12)
+    for m in re.finditer(r"(?<![가-힣])([일이삼사오육칠팔구십]{1,3})\s*개월" + suffix, sentence):
+        if n := _ko_number(m.group(1)):
+            out.append(n)
     return out
 
 
@@ -323,7 +326,8 @@ def _amounts(sentence: str) -> List[int]:
 def _durations_days(sentence: str) -> List[int]:
     """'30일 이내'처럼 기간으로 쓴 일수만 돌려줍니다 ('3월 31일까지' 같은 날짜는 제외)."""
     days = [int(m.group(1)) for m in _DAYS_RE.finditer(sentence) if not re.search(r"월\s*$", sentence[: m.start()])]
-    return days + [n for m in _KO_DAYS_RE.finditer(sentence) if (n := _ko_number(m.group(1)))]
+    korean = (m for m in _KO_DAYS_RE.finditer(sentence) if not re.search(r"월\s*$", sentence[: m.start()]))
+    return days + [n for m in korean if (n := _ko_number(m.group(1)))]
 
 
 def review_licensing_contract(
