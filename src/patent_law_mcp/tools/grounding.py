@@ -10,6 +10,7 @@ from typing import Annotated, Any, Dict, List, Literal
 
 from pydantic import Field
 
+from patent_law_mcp.answer import lead
 from patent_law_mcp.upstream import summary_grounding
 
 _FIGURE_TOKEN_RE = re.compile(r"(?<![0-9.,])[0-9]+(?:[.,][0-9]+)*(?:\s*[~∼～〜\-–]\s*[0-9]+(?:[.,][0-9]+)*)?\s*(?:%|배|시간|분|초|일|개월|년|회|원|kWh|킬로와트시)")
@@ -79,7 +80,15 @@ def ground_summary_figures(
         if t in removed:
             removed.remove(t)
     unhandled = _unhandled_figures(sanitized, source_text)
-    return {
+    if removed:
+        conclusion = f"원문에 근거가 없는 수치 {len(removed)}개를 뺐습니다: {', '.join(removed)}. sanitized_text를 쓰십시오."
+    elif sanitized != summary_text:
+        conclusion = "원문 근거가 부족한 표현을 완화했습니다. sanitized_text를 쓰십시오."
+    else:
+        conclusion = "뺄 수치를 찾지 못했습니다."
+    if unhandled:
+        conclusion += f" 직접 확인할 표현이 {len(unhandled)}개 있습니다: {', '.join(unhandled)}."
+    return lead({
         "sanitized_text": sanitized,
         "changed": sanitized != summary_text,
         "removed_figures": removed,
@@ -88,4 +97,4 @@ def ground_summary_figures(
         ]} if unhandled else {}),
         "scope": _scope_label(whole, summary_text),
         "upstream": "patent-summary-wizard summaryGrounding.ts",
-    }
+    }, conclusion)

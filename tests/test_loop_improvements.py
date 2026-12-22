@@ -889,3 +889,23 @@ def test_particle_after_temperature_is_not_a_keyword():
     r = verify_tech_transfer_scope_match("곡물을 수침하는 단계; 및 80~90℃에서 증자하는 단계;를 포함하는 떡 제조방법.", "쌀을 물에 불린 뒤 85℃에서 찐다")
     assert r["verified_elements"][1]["keywords"] == ["증자"] and not r["verified_elements"][1]["is_matched"]
     assert "확인할 수치: 증자 80~90℃" in r["conclusion"]
+
+
+def test_commercialization_conclusion_marks_tentative_scores():
+    from patent_law_mcp.tools.commercialization import ChecklistHit, evaluate_patent_commercialization
+
+    def run(source):
+        return evaluate_patent_commercialization(
+            "10-1234567", checked_items=[ChecklistHit(id="M5", evidence="생산비 30% 절감")], trl=6, source_text=source)["conclusion"]
+
+    assert "잠정치" in run(None) and "source_text" in run(None)
+    assert "잠정치" in run("다른 내용") and "다시 인용" in run("다른 내용")
+    assert "잠정치" not in run("생산비 30% 절감된다") and "TRL 6" in run("생산비 30% 절감된다")
+
+
+def test_grounding_conclusion():
+    from patent_law_mcp.tools.grounding import ground_summary_figures
+
+    assert "1개를 뺐습니다: 30%" in ground_summary_figures("생산비를 30% 절감한다.", "생산비를 절감한다.")["conclusion"]
+    assert "두 배" in ground_summary_figures("저장기간이 두 배로 늘어난다.", "저장기간이 늘어난다.")["conclusion"]
+    assert ground_summary_figures("떡을 만든다.", "떡을 만든다.")["conclusion"] == "뺄 수치를 찾지 못했습니다."

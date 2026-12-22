@@ -11,6 +11,7 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from patent_law_mcp.answer import lead
 from patent_law_mcp.dates import KDate
 from patent_law_mcp.config import today_kst
 from patent_law_mcp.upstream import commercialization_score as cs
@@ -322,7 +323,18 @@ def evaluate_patent_commercialization(
         "upstream": "patent-summary-wizard analyze-commercialization",
     }
     result["report_markdown"] = render_report(result)
-    return result
+    # 인용문을 원문과 대조하지 않았거나 일부가 원문에 없으면 점수는 잠정치다
+    tentative = bool(unmatched) or not evidence_status.endswith("모두 원문에서 확인")
+    names = {"technology": "기술성", "market": "시장성", "business": "사업성"}
+    conclusion = (
+        f"종합 {total}점({cs.grade(total)}){', 잠정치' if tentative else ''}입니다. "
+        + "·".join(f"{names[a]} {scores[a]}" for a in names) + f", TRL {trl_final}."
+    )
+    if unmatched:
+        conclusion += f" 원문에 없는 인용문이 {len(unmatched)}개 있어 다시 인용해야 합니다."
+    elif tentative:
+        conclusion += " source_text에 특허 원문을 넣어 인용문을 대조하면 확정할 수 있습니다."
+    return lead(result, conclusion)
 
 
 def render_report(r: Dict[str, Any]) -> str:
