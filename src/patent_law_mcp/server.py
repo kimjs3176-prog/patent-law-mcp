@@ -176,7 +176,7 @@ register(
 register(
     guide_national_dispute,
     "guide_national_dispute",
-    "[국유특허] 심판 청구·특허법원 소송 시 지식재산처·발명기관 대응 절차와 대리인 선임 (고시 제21조~제24조)",
+    "[국유특허] 심판 청구·특허법원 소송 시 지식재산처·발명기관 대응 절차와 대리인 선임 (고시 제21조~제24조). 패소 심결 등본 송달일을 주면 소 제기 기한(30일) 계산",
 )
 register(
     check_legal_source_updates,

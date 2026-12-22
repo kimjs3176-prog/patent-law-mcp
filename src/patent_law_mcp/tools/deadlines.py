@@ -582,6 +582,18 @@ def check_portfolio_annuities(
     ])
 
 
+def _holder_hint(applicants: List[str]) -> Optional[str]:
+    """공보의 권리자가 국가면 특허료 면제 가능성을 알립니다. 등록 뒤 양도됐을 수 있어 면제로 단정하지 않습니다."""
+    state = [a for a in applicants if re.match(r"대한민국(?![가-힣])", a.strip())]
+    if not state:
+        return None
+    if len(state) == len(applicants):
+        return ("공보상 권리자는 대한민국(국가)입니다. 지금도 국가 단독 소유면 특허료가 면제되어 낼 금액이 없습니다"
+                "(특허법 제83조 제1항 제1호). 등록원부에서 양도 여부를 확인한 뒤 ownership=\"state\"로 다시 계산하십시오.")
+    return ("공보상 권리자에 대한민국(국가)과 다른 권리자가 함께 있습니다. 등록원부로 현재 지분을 확인한 뒤 "
+            "ownership=\"joint_with_state\"로 다시 계산하십시오.")
+
+
 def check_patent_rights_status(
     patent_identifier: Annotated[str, Field(min_length=5, max_length=40)],
     number_type: Literal["auto", "application", "registration", "publication"] = "auto",
@@ -680,5 +692,9 @@ def check_patent_rights_status(
         parts.append(result["term"]["error"])
     if result["reported_status"] == "미확인" or "conclusion" not in result["annuity"]:
         parts.append("존속 여부는 등록원부로 확인해야 합니다.")
+    hint = _holder_hint(patent.get("applicants") or [patent.get("applicant") or ""]) if ownership is None else None
+    if hint:
+        result["ownership_hint"] = hint
+        parts.insert(1, hint)
     return lead(result, " ".join(parts))
 

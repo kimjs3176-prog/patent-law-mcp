@@ -251,3 +251,33 @@ def test_legal_check_runs_concurrently_and_keeps_order_and_budget():
     assert r["unchanged"] == [s["name"] for s in sources if s["id"] != "notice"]
     assert [e["id"] for e in r["errors"]] == ["notice"]
     assert len(seen) == len(sources) and all(b is not None and b <= 50 for b in seen)  # 요청 시간 한도가 작업 스레드에도 전달됨
+
+
+@pytest.mark.parametrize("applicants, expected", [
+    (["대한민국"], 'ownership="state"'), (["대한민국(농촌진흥청장)"], 'ownership="state"'),
+    (["대한민국", "주식회사 가나"], 'ownership="joint_with_state"'), (["주식회사 가나"], None), (["대한민국상사"], None),
+])
+def test_rights_status_hints_state_ownership(monkeypatch, applicants, expected):
+    from patent_law_mcp.tools import deadlines, kipris_connector
+
+    monkeypatch.setattr(kipris_connector, "fetch_patent_smart", lambda *a, **k: {
+        "found": True, "title": "떡", "applicant": ", ".join(applicants), "applicants": applicants,
+        "application_date": "2015-01-05", "register_date": "2017-03-02", "claims": ["떡"],
+    })
+    r = deadlines.check_patent_rights_status("10-1099619", paid_through_year=9)
+    assert (expected in r["conclusion"]) if expected else ("ownership_hint" not in r)
+    if expected:  # 원부로 확인한 값을 주면 더는 안내하지 않는다
+        assert "ownership_hint" not in deadlines.check_patent_rights_status("10-1099619", paid_through_year=9, ownership="other")
+
+
+def test_dispute_filing_deadline(monkeypatch):
+    from patent_law_mcp.tools import national_disposal as nd
+
+    monkeypatch.setattr(nd, "today_kst", lambda: date(2026, 12, 22))
+    r = nd.guide_national_dispute("trial", True, date(2026, 12, 3))
+    assert (r["filing_deadline"]["nominal_end"], r["filing_deadline"]["deadline"]) == ("2027-01-02", "2027-01-04")  # 토요일 → 월요일
+    assert "2027-01-04" in r["conclusion"]
+    assert "지났습니다" in nd.guide_national_dispute("trial", True, date(2026, 11, 2))["conclusion"]
+    assert "filing_deadline" not in nd.guide_national_dispute("trial", True)
+    with pytest.raises(ValueError, match="trial_lost"):
+        nd.guide_national_dispute("litigation", decision_served_date=date(2026, 12, 1))

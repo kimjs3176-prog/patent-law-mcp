@@ -19,7 +19,7 @@ from pydantic import Field
 
 from patent_law_mcp.config import today_kst
 from patent_law_mcp.answer import day_text, days_left_text, lead
-from patent_law_mcp.tools.deadlines import adjust_for_holidays, holiday_name
+from patent_law_mcp.tools.deadlines import adjust_for_holidays, holiday_name, period_end
 from patent_law_mcp.policies.policy_manager import PolicyManager, policy_for, policy_manager
 from patent_law_mcp.tools.employee_invention_practice import (
     InventorShare, ReductionGround, apply_compensation_reduction, allocate_pool, share_percent, validate_shares,
@@ -633,13 +633,19 @@ def get_trustee_obligations(
 def guide_national_dispute(
     case_type: Literal["trial", "litigation"],
     trial_lost: bool = False,
+    decision_served_date: Optional[date] = None,
 ) -> Dict[str, Any]:
     """국유특허(국가 명의 등록 산업재산권)에 심판이 청구되거나 특허법원 소송이 생겼을 때의 대응 절차를 안내합니다.
 
     Args:
         case_type: "trial"(특허심판) 또는 "litigation"(특허법원 전속관할 소송)
         trial_lost: 심결에서 패소했으면 True (소 제기 여부 협의 단계 안내)
+        decision_served_date: 심결 등본을 송달받은 날. 주면 소 제기 기한(30일, 불변기간)을 계산
     """
+    if decision_served_date and (case_type != "trial" or not trial_lost):
+        raise ValueError("decision_served_date는 case_type='trial', trial_lost=true(심결 패소)일 때만 입력하십시오.")
+    if decision_served_date and decision_served_date > today_kst():
+        raise ValueError(f"송달일({decision_served_date.isoformat()})이 오늘보다 뒤입니다. 날짜를 확인하십시오.")
     pm = _national()
     art = pm.articles
     if case_type == "trial":
@@ -663,11 +669,28 @@ def guide_national_dispute(
             "대리인 보수는 예산 범위에서 「변호사 보수 규정」 준용 (고시 제24조 제2항)",
         ]
         basis = art["litigation_procedure"]
+    schedule: Optional[Dict[str, Any]] = None
     if case_type == "litigation":
         conclusion = "발명기관의 장이 소송을 수행하고, 진행 상황을 지식재산처장에게 알립니다."
     elif trial_lost:
         conclusion = "심결 등본을 송달받은 날부터 30일(불변기간) 안에 소를 제기해야 하므로, 지식재산처장과 발명기관의 장이 바로 소 제기 여부를 협의해야 합니다."
+        if decision_served_date:
+            nominal = period_end(decision_served_date, days=30)
+            due = adjust_for_holidays(nominal)["date"]
+            schedule = {
+                "decision_served_date": decision_served_date.isoformat(), "nominal_end": nominal.isoformat(), "deadline": due.isoformat(),
+                "basis": "특허법 제186조 제3항·제4항, 말일이 토요일·공휴일이면 다음 날 (민법 제161조)",
+                "note": "불변기간이라 하루라도 지나면 소를 낼 수 없습니다. 말일을 기다리지 말고, 심결문의 부가기간 지정 여부도 확인하십시오 (특허법 제186조 제5항).",
+            }
+            if due < today_kst():
+                conclusion = (f"소 제기 기한({day_text(due)})이 지났습니다. 부가기간 지정이나 추후보완 사유가 있는지 바로 확인하십시오.")
+            else:
+                conclusion = (
+                    f"심결 취소의 소는 {day_text(due)}까지 내야 합니다({days_left_text(due, today_kst())}, 불변기간). "
+                    "지식재산처장과 발명기관의 장이 바로 소 제기 여부를 협의해야 합니다."
+                )
     else:
         conclusion = "지식재산처장의 통보를 받은 발명기관의 장이 심판당사자를 지정해 대응합니다."
     return lead({"case_type": "특허심판" if case_type == "trial" else "특허법원 소송", "basis": basis, "steps": steps,
+            **({"filing_deadline": schedule} if schedule else {}),
             "legal_audit_basis": pm.audit_block("심판")}, conclusion)
