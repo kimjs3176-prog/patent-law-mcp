@@ -180,6 +180,13 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
     await step(s, "연차료 상태 (추가납부기간)", "calculate_annuity_schedule",
                {"registration_date": "2011-09-28", "application_date": "2010-06-30", "paid_through_year": 3, "as_of": "2014-12-01"},
                lambda e, d: ok(not e and d["status"].startswith("추가납부기간"), d.get("status", "")))
+    await step(s, "연차료 금액 (한국식 날짜)", "calculate_annuity_schedule",
+               {"registration_date": "2023.3.2.", "application_date": "2020년 1월 5일", "paid_through_year": 6, "claims_count": 12,
+                "ownership": "other", "as_of": "20261222"},
+               lambda e, d: ok(not e and d["schedule"][0]["fee_krw"] == 498_000, str(d)[:160]))
+    await step(s, "국가 소유 특허료 면제", "calculate_annuity_schedule",
+               {"registration_date": "2023-03-02", "application_date": "2020-01-05", "ownership": "state", "as_of": "2026-12-22"},
+               lambda e, d: ok(not e and "면제" in d["conclusion"], d.get("conclusion", str(d)[:160])))
     await step(s, "권리 상태 종합 (실데이터)", "check_patent_rights_status",
                {"patent_identifier": "10-1070281", "registration_date": "2011-10-06", "paid_through_year": 15, "as_of": "2026-11-08"},
                lambda e, d: ok(not e and d["term"]["expiry_date"] == "2028-11-28" and d["annuity"]["schedule"][0]["year"] == 16, str(d)[:160]),
@@ -264,6 +271,9 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
                                and d["contribution_compensation"]["upper_bound_krw"] == 1_500_000, str(d)[:160]))
     await step(s, "심결 패소 대응", "guide_national_dispute", {"case_type": "trial", "trial_lost": True},
                lambda e, d: ok(not e and any("30일 이내" in x for x in d["steps"]), str(d)[:160]))
+    await step(s, "심결취소소송 제소기간", "guide_national_dispute",
+               {"case_type": "trial", "trial_lost": True, "decision_served_date": "2026-12-02"},
+               lambda e, d: ok(not e and "2027-01-04" in str(d["filing_deadline"]), str(d)[:160]))
     await step(s, "보유 특허 연차료 일괄", "check_portfolio_annuities",
                {"as_of": "2026-11-22", "patents": [
                    {"patent_id": "A", "registration_date": "2023-08-01", "application_date": "2021-01-01", "paid_through_year": 3},
@@ -299,6 +309,9 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
 
     # 12. 근거 부족·불완전 입력에서 답변이 과도하게 단정되지 않는지 확인
     s = "12. 답변 품질"
+    await step(s, "청구항 수치 범위 밖", "verify_tech_transfer_scope_match",
+               {"claim_text": "0.15~1.0 중량%의 밀가루를 첨가하는 단계를 포함하는 떡의 제조방법.", "target_product_spec": "밀가루 2 중량%를 첨가한다"},
+               lambda e, d: ok(not e and d["matched_elements"].startswith("0/"), str(d)[:160]))
     await step(s, "구성요소 명시적 부정", "verify_tech_transfer_scope_match",
                {"claim_text": "센서와 모터를 포함하는 장치.", "target_product_spec": "센서는 있음. 모터는 없음."},
                lambda e, d: ok(not e and d["matched_elements"] == "0/1", str(d)[:180]))
@@ -394,4 +407,3 @@ def _report(results: List[Result]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
