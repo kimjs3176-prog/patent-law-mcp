@@ -616,3 +616,32 @@ def test_scope_match_warns_on_dependent_claim():
     dep = verify_tech_transfer_scope_match("제1항에 있어서, 상기 펀칭 단계는 50~80℃에서 수행되는 제조방법.", "떡을 펀칭한다")
     assert "종속항" in dep["warnings"][0] and "독립항부터" in dep["licensing_necessity_evaluation"]
     assert "warnings" not in verify_tech_transfer_scope_match(DEODEOK, "더덕을 증숙한다")
+
+
+def test_free_invention_answer_keeps_deadlines():
+    """직무 범위 밖이라고 봐도 통지 기한과 공지예외 출원 기한은 발명자에게 그대로 중요하다."""
+    from patent_law_mcp.tools.employee_invention_practice import process_invention_disclosure
+
+    r = process_invention_disclosure("방법", ["가"], is_within_official_duties=False, profile="national",
+                                     report_date=date(2026, 1, 5), prior_publication_date=date(2026, 1, 2))
+    assert [row["item"] for row in r["schedule"]] == ["승계 여부 통지", "공지예외 주장 출원"] and "2026-05-05" in str(r["schedule"])
+    assert "통지 기한" in r["conclusion"]
+
+
+def test_free_license_rejection_gives_every_reason():
+    from patent_law_mcp.tools.employee_invention_practice import evaluate_unutilized_free_license
+
+    both = evaluate_unutilized_free_license(1, has_prior_license=True)["reason"]
+    assert "못 미칩니다" in both and "실시(계약) 이력" in both
+    assert "못 미칩니다" not in evaluate_unutilized_free_license(5, has_prior_license=True)["reason"]
+
+
+@pytest.mark.parametrize("given,digits,kinds", [
+    ("US 5,123,456", "5123456", ("A",)), ("US6167569", "6167569", ("B2", "B1")), ("US 5,123,456 B1", "5123456", ("B1",)),
+    ("WO 99/12345", "1999012345", ("A1", "A2", "A3")), ("WO 03/012345 A2", "2003012345", ("A2",)),
+])
+def test_old_us_and_wo_numbers(given, digits, kinds):
+    from patent_law_mcp.tools.foreign_patents import parse_foreign_number
+
+    n = parse_foreign_number(given)
+    assert (n.digits, n.kinds) == (digits, kinds)

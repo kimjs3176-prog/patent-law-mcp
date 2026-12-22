@@ -95,14 +95,20 @@ def process_invention_disclosure(
     pm = policy_for(profile)
     if not inventor_names or not all(n.strip() for n in inventor_names):
         raise ValueError("발명자를 1명 이상 입력하십시오.")
+    art = pm.articles
+    schedule, schedule_text = _disclosure_schedule(
+        report_date, prior_publication_date,
+        NATIONAL_NOTICE_MONTHS if pm.is_national else pm.section("invention_procedure")["succession_notice_months"],
+        "규정 제6조 제1항" if pm.is_national else art["succession_notice"],
+    )
     if is_within_official_duties is False:
         return lead({
             "status": "자유발명 판정 검토",
             "legal_basis": "발명진흥법 제2조 제2호 (직무발명의 정의)",
             "action_required": "직무 범위 밖 발명이면 승계 대상이 아닙니다. 판단 근거를 기록하고 발명자에게 통지하십시오.",
-        }, "직무 범위 밖 발명이면 직무발명이 아니므로 승계 대상이 아닙니다. 판단 근거를 기록하고 발명자에게 통지하십시오.")
+            **schedule,
+        }, "직무 범위 밖 발명이면 직무발명이 아니므로 승계 대상이 아닙니다. 판단 근거를 기록하고 발명자에게 통지하십시오." + schedule_text)
 
-    art = pm.articles
     novelty = (
         "출원 전 공개 이력이 있어 공지예외 주장(특허법 제30조, 공개일부터 12개월 이내 출원) 필요 여부를 검토하십시오."
         if has_prior_publication
@@ -118,11 +124,6 @@ def process_invention_disclosure(
     urgent = (
         " 출원 전 공개 이력이 있으므로 공개일부터 12개월 이내 출원 여부를 먼저 확인하십시오."
         if has_prior_publication and not prior_publication_date else ""
-    )
-    schedule, schedule_text = _disclosure_schedule(
-        report_date, prior_publication_date,
-        NATIONAL_NOTICE_MONTHS if pm.is_national else pm.section("invention_procedure")["succession_notice_months"],
-        "규정 제6조 제1항" if pm.is_national else art["succession_notice"],
     )
     urgent += schedule_text
     if not pm.is_national:
@@ -486,13 +487,13 @@ def evaluate_unutilized_free_license(
     threshold, max_years = rules["unutilized_years_threshold"], rules["max_free_license_years"]
 
     if registration_years_elapsed < threshold or has_prior_license:
-        reason = (
+        reason = " ".join(filter(None, [
             f"등록 후 {registration_years_elapsed}년으로 기준({threshold}년)에 못 미칩니다."
             + (f" {day_text(period_end(registration_date, months=12 * threshold) + timedelta(days=1))}부터 기간 요건을 채웁니다."
                if registration_date and not has_prior_license else "")
-            if registration_years_elapsed < threshold
-            else "실시(계약) 이력이 있어 미활용 특허 요건에 해당하지 않습니다."
-        )
+            if registration_years_elapsed < threshold else "",
+            "실시(계약) 이력이 있어 미활용 특허 요건에 해당하지 않습니다." if has_prior_license else "",
+        ]))
         return lead({
             "decision": "부적격",
             "missing_fields": [],

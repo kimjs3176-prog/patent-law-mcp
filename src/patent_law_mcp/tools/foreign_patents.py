@@ -17,6 +17,7 @@ from patent_law_mcp.config import settings
 
 GOOGLE_URL = "https://patents.google.com/patent/{gid}/en"
 _FOREIGN_RE = re.compile(r"^([A-Z]{2})\s*[-:]?\s*([0-9][0-9,.\s/\-]*[0-9])\s*([A-Z][0-9]?)?$")
+US_FIRST_B_KIND = 6_167_569  # 2001-01-02 등록분부터 등록 공보의 종류 코드가 A에서 B1·B2로 바뀌었다
 _SUPPORTED = ("US", "EP", "WO", "JP", "CN", "DE", "GB", "FR", "CA", "AU", "TW")
 
 
@@ -44,10 +45,15 @@ def parse_foreign_number(identifier: str) -> ForeignNumber:
     if not m or m.group(1) not in _SUPPORTED:
         raise ValueError(f"'{identifier}'은(는) 지원하지 않는 번호 형식입니다. 예: US10000000B2, US20200123456A1, EP1000000B1, WO2020123456A1")
     cc, digits, kind = m.group(1), re.sub(r"\D", "", m.group(2)), m.group(3)
+    old_wo = re.match(r"^WO\s*[-:]?\s*(\d{2})\s*/\s*(\d{5,6})\s*(?:[A-Z][0-9]?)?$", raw)
+    if old_wo:
+        # 2003년까지의 국제공개번호는 "WO 99/12345"(연도 2자리 + 5~6자리)로 적었다
+        yy = old_wo.group(1)
+        digits = f"{'19' if int(yy) >= 78 else '20'}{yy}{old_wo.group(2).zfill(6)}"
     if kind:
         kinds: Tuple[str, ...] = (kind,)
     elif cc == "US":
-        kinds = ("A1",) if len(digits) == 11 else ("B2", "B1")
+        kinds = ("A1",) if len(digits) == 11 else ("A",) if int(digits) < US_FIRST_B_KIND else ("B2", "B1")
     elif cc == "EP":
         kinds = ("B1", "A1", "A2")
     elif cc == "WO":
