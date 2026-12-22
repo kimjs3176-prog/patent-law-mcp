@@ -87,7 +87,7 @@ def _split_inline_list(body: str) -> List[str]:
         tail = [p.strip() for p in re.split(r"\s+및\s+", last) if p.strip()]
         # "온도 및 습도를 측정하는 센서"는 센서 하나다. 어디까지 한 구성인지 알 수 없으면 나누지 않는다
         if len(tail) > 1 and re.match(r"(?!이를|상기)\S+[을를]\s", tail[-1]) and not re.search(r"(?:단계|공정|과정)$", tail[-2]):
-            return [body]
+            tail = [last]  # 마지막 묶음만 나누지 않고 앞의 항목은 나눈다 — 빠진 구성을 놓치지 않기 위함
         parts[-1:] = tail
     else:
         parts[-1] = last
@@ -125,12 +125,15 @@ def split_claim_elements(claim: str) -> Tuple[List[str], str]:
     else:
         body, subject = text, ""
 
-    # "~ 장치로서, …" "~ 서버에 있어서, …": 전제부는 청구 대상을 되풀이한 말이므로 첫 구성요소에서 뗀다 (종속항의 "제1항에 있어서"는 둔다)
+    # "~ 장치로서, …" "~ 서버에 있어서, …": 전제부는 첫 구성요소에서 떼고, 청구 대상을 되풀이한 말이 아니면 따로 남긴다 (종속항의 "제1항에 있어서"는 둔다)
     preamble = _PREAMBLE_RE.match(body)
+    parts = []
     if preamble and matches and not is_dependent_claim(text):
         body = body[preamble.end():]
-
-    parts = []
+        stated = re.sub(r"(?:로서|에\s*있어서)\s*,\s*$", "", preamble.group(0)).strip()
+        known = re.sub(r"\s", "", subject)
+        if any(re.sub(r"(?<=.)(?:의|를|을|용|인|와|과)$", "", w) not in known for w in re.sub(r"\(\d+[a-z]?\)", "", stated).split()):
+            parts.append(f"[전제부] {stated}")  # '카메라가 장착된 드론에 있어서'의 한정은 버리지 않는다
     # "A;와 B;의 합제"처럼 조사로 시작하는 조각은 앞 조각에 이어진 말이다
     chunks = re.split(r"[;；](?!\s*(?:와|과|의|을|를)\s)", body)
     for p in chunks if len([c for c in chunks if c.strip()]) > 1 or not matches else _split_inline_list(body.strip(" ;；")):

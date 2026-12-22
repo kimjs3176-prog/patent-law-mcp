@@ -519,7 +519,7 @@ def test_product_ranges_and_negative_temperatures(claim, spec, expected):
 @pytest.mark.parametrize("claim, elements", [
     ("사과, 배 및 감초를 포함하는 음료", ["사과", "배", "감초"]),
     ("이송부와, 촬영부와, 제어부를 포함하는 장치", ["이송부", "촬영부", "제어부"]),
-    ("본체, 온도 및 습도를 측정하는 센서를 포함하는 장치", ["본체, 온도 및 습도를 측정하는 센서"]),
+    ("본체, 온도 및 습도를 측정하는 센서를 포함하는 장치", ["본체", "온도 및 습도를 측정하는 센서"]),
     ("쌀을 세척한 후, 10℃에서 건조하는 단계 및 분쇄하는 단계를 포함하는 제조방법", ["쌀을 세척한 후, 10℃에서 건조하는 단계 및 분쇄하는 단계"]),
     ("축이 회전할 수 있도록, 베어링 및 모터를 포함하는 장치", ["축이 회전할 수 있도록, 베어링 및 모터"]),
 ])
@@ -760,3 +760,88 @@ def test_contract_reads_common_wordings():
     assert items["재실시권"]["status"] == items["계약 기간·실시 범위 명시"]["status"] == items["불실시 해지특약"]["status"] == "PASS"
     late = _contract_items("을이 3년 이상 계속하여 실시하지 아니하면 갑은 해지할 수 있다.")["불실시 해지특약"]
     assert late["status"] == "REVIEW" and "3년" in late["comment"]
+
+
+# ---------------------------------------------------------------- 두 번째 독립 검토에서 재현된 문제
+@pytest.mark.parametrize("claim,spec,result", [
+    ("영하 10 내지 20℃에서 냉동하는 단계", "영하 15℃에서 냉동한다", "범위 안"),
+    ("영하 40~50℃에서 동결건조하는 단계", "-45℃에서 동결건조한다", "범위 안"),
+    ("-10~20℃에서 보관하는 단계", "5℃에서 보관한다", "범위 안"),
+    ("90~100℃에서 증숙하는 단계", "60℃에서 건조 후 증숙한다", "제품 수치 미확인"),
+    ("90~100℃에서 추출하는 단계", "물을 넣고 추출한 다음 4℃에서 추출물을 보관한다", "제품 수치 미확인"),
+    ("60~70℃에서 건조하는 단계", "건조기에 넣어 건조한 후, 5℃에서 건조물을 보관한다", "제품 수치 미확인"),
+    ("40~50℃에서 효소 처리하는 단계", "효소를 넣어 처리하고, 121℃에서 살균 처리한다", "제품 수치 미확인"),
+    ("40~50℃에서 효소 처리하는 단계", "60℃에서 효소 처리한다", "범위 밖"),
+    ("60~70℃에서 건조하는 단계", "1차-65℃에서 건조", "범위 안"),
+])
+def test_second_review_numeric_limits(claim, spec, result):
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    assert [r["result"] for r in compare_limits(claim, spec)] == [result]
+
+
+@pytest.mark.parametrize("spec", ["시험구별 온도 " + "60℃, 65℃, 70℃, " * 2000, "60℃에서 " * 3000, "1" + " " * 16000, "1" + ",111" * 5000])
+def test_numeric_comparison_stays_fast(spec):
+    import time
+
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    begin = time.perf_counter()
+    compare_limits("60~70℃에서 건조하는 단계", spec)
+    assert time.perf_counter() - begin < 3
+
+
+@pytest.mark.parametrize("citation", [
+    "종래 기술은 다음과 같다.\n등록특허 10-1234567\n위 특허는 문제가 있다.\n【특허문헌】\n등록특허 10-1234567\n",
+    "【특허문헌】\n등록특허 10-1234567\n- 3 -\n",
+])
+def test_cited_patent_is_not_own_number(citation):
+    from patent_law_mcp.tools.document_parser import parse_raw_patent_text
+
+    text = f"【발명의 명칭】 딸기 재배 장치\n【배경기술】\n{citation}【청구범위】\n【청구항 1】\n센서를 포함하는 장치."
+    assert parse_raw_patent_text(text)["register_number"] == ""
+
+
+def test_missing_ingredient_and_limiting_preamble_are_kept():
+    from patent_law_mcp.tools.claim_utils import split_claim_elements
+
+    assert split_claim_elements("톱밥, 미강 및 수분을 흡수하는 제올라이트를 포함하는 버섯 배지.")[0] == ["톱밥", "미강 및 수분을 흡수하는 제올라이트"]
+    drone = split_claim_elements("카메라가 장착된 드론에 있어서, 농약 탱크; 및 노즐;을 포함하는 드론.")[0]
+    assert drone == ["[전제부] 카메라가 장착된 드론", "농약 탱크", "노즐"]
+
+
+def test_term_tied_to_patent_life_is_not_read_as_notice_period():
+    text = ("제2조(계약기간) 계약기간은 특허권의 존속기간(2026년 1월 1일부터 2040년 12월 31일까지)으로 하며, "
+            "만료 3개월 전까지 연장을 신청할 수 있다.")
+    item = _contract_items(text, "exclusive")["계약기간 3년 이내"]
+    assert item["status"] == "REVIEW" and "15년" in item["comment"]
+
+
+@pytest.mark.parametrize("evidence,source,missing", [
+    ("30% 이상 절감된다", "[0035] 30% 이상 절감된다.", False), ("30℃에서 배양", "온도 10, 20, 30℃에서 배양하였다", False),
+    ("5배 증가", "표 2\n5배 증가", False), ("1,000 kg 처리", "1000kg 처리", False), ("5% 절감", "35% 절감", True), ("5% 절감", "3.5% 절감", True),
+])
+def test_quote_check_keeps_numbers_apart(evidence, source, missing):
+    from patent_law_mcp.tools.commercialization import _missing_quotes
+
+    assert bool(_missing_quotes({"M5": evidence}, source)) is missing
+
+
+def test_sublicense_clause_is_not_the_main_grant():
+    text = ("전용실시계약서\n제1조 갑은 을에게 특허 제10-1234567호의 전용실시를 허락한다.\n"
+            "제5조 을은 갑과 협의하여 제3자에게 통상실시권을 허락할 수 있다.")
+    assert "assumptions" not in review_licensing_contract(text, "exclusive", "national")
+
+
+def test_figure_check_compares_whole_numbers():
+    from patent_law_mcp.tools.grounding import _unhandled_figures
+
+    assert _unhandled_figures("비용은 3,000만원이다", "비용 3000만원") == []
+    assert _unhandled_figures("두 배지를 섞었다", "배지") == [] and _unhandled_figures("두 배로 늘었다", "배지") == ["두 배"]
+    assert _unhandled_figures("5만원이 든다", "15만원") == ["5만원"]
+
+
+def test_spaced_publication_label():
+    from patent_law_mcp.tools.kipris_connector import parse_kr_patent_number
+
+    assert parse_kr_patent_number("출원 공개번호 10-2011-0091428").kind == "publication"

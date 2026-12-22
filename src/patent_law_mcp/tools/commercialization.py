@@ -51,6 +51,9 @@ def _rubric() -> Dict[str, Any]:
 
 def _squash(text: str) -> str:
     """공백·따옴표·문장부호 차이를 무시하고 비교하기 위한 정규화."""
+    marks = r"\s\"'“”‘’「」『』,;:·ㆍ()\[\]"
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # 천 단위 쉼표
+    text = re.sub(rf"(?<=\d)(?:[{marks}]|\.(?!\d))+(?=\d)", "|", text)  # '[0035] 30%'의 두 수가 붙지 않게 한다
     text = re.sub(r"[\"'“”‘’「」『』,;:·ㆍ()\[\]]|\.(?!\d)|(?<!\d)\.", "", text)  # 소수점은 남긴다
     return re.sub(r"\s", "", text).lower()
 

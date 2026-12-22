@@ -33,16 +33,19 @@ def _scope_label(whole: bool, text: str) -> str:
 
 # 업스트림 규칙이 수치로 보지 않는 표기. 문장을 고치지는 않고 원문에 없으면 직접 확인하도록 알린다
 _WORD_FIGURE_RE = re.compile(
-    r"\d[\d,.]*\s*퍼센트|(?<![가-힣])(?:두|세|네|다섯|여섯|열|수|몇|수십)\s*배(?![가-힣]*추)|절반|반감"
-    r"|\d[\d,.]*\s*(?:천|백|십)?\s*(?:만|억|조)\s*(?:원|톤|명|개)|\d[\d,.]*\s*원(?![가-힣]*료)"
+    r"(?<![\d.,])\d[\d,.]{0,20}\s*퍼센트|(?<![가-힣])(?:두|세|네|다섯|여섯|열|수|몇|수십)\s*배(?=[^가-힣]|$|로|의|가|를|는|나|이상|이하|정도|까지|증|향|감|높|많)|절반|반감"
+    r"|(?<![\d.,])\d[\d,.]{0,20}\s*(?:천|백|십)?\s*(?:만|억|조)\s*(?:원|톤|명|개)|(?<![\d.,])\d[\d,.]{0,20}\s*원(?![가-힣]*료)"
 )
 
 
 def _unhandled_figures(text: str, source: str) -> List[str]:
     """고쳐지지 않은 수치 표현 중 원문에 같은 표현(퍼센트는 %도)이 없는 것."""
-    src = re.sub(r"\s", "", source).replace("퍼센트", "%")
+    def plain(t: str) -> str:
+        return re.sub(r"\s|(?<=\d),(?=\d{3}(?!\d))", "", t).replace("퍼센트", "%")
+
+    src = plain(source)
     found = [m.group(0).strip() for m in _WORD_FIGURE_RE.finditer(text)]
-    return list(dict.fromkeys(f for f in found if re.sub(r"\s", "", f).replace("퍼센트", "%") not in src))
+    return list(dict.fromkeys(f for f in found if not re.search((r"(?<![\d.])" if f[0].isdigit() else "") + re.escape(plain(f)), src)))
 
 
 def ground_summary_figures(

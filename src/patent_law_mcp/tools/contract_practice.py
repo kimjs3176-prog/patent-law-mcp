@@ -359,10 +359,12 @@ def _durations_days(sentence: str) -> List[int]:
 def _license_type_mismatch(contract_text: str, sents: List[str], is_exclusive: bool) -> Optional[str]:
     """점검에 쓴 실시권 종류와 계약서가 설정하는 실시권이 달라 보이면 그 안내 문장."""
     granted = {
-        kind for s in sents if not re.search(_CANNOT + r"|" + _NOT + r"|동의|승인", s)
-        for kind in re.findall(r"(전용|통상)\s*실시권(?:을|의)?\s*(?:설정|허락|부여|허여)", s)
+        kind for s in sents if not re.search(_CANNOT + r"|" + _NOT + r"|동의|승인|승낙|제3자|타인|재실시", s)
+        for kind in re.findall(r"(전용|통상)\s*실시권?(?:을|를|의)?\s*(?:설정|허락|부여|허여)", s)
     }
     title = re.search(r"(전용|통상)\s*실시(?:권|\s*계약)", contract_text[:200])
+    if title and granted and granted != {title.group(1)}:
+        return None  # 제목과 본문이 다르면 단정하지 않는다
     found = granted if len(granted) == 1 else {title.group(1)} if title and not granted else set()
     checked, other = ("전용", "통상") if is_exclusive else ("통상", "전용")
     if found != {other}:
@@ -524,6 +526,10 @@ def review_licensing_contract(
         # "2026년 1월 1일" 같은 날짜의 연도는 기간이 아니다. "3년 6개월", "36개월"은 개월로 합산
         # 같은 문장에 적힌 특허권 존속기간은 계약기간이 아니므로 뺀다
         terms = [re.sub(r"존속\s*기간(?:은|이|\s|\()*(?:" + _DATE_RANGE_RE.pattern + r"|\d{1,2}\s*년)", "존속기간", s) for s in has_term]
+        # '만료 3개월 전까지 신청'의 3개월은 통지 기한이다
+        terms = [re.sub(r"\d{1,3}\s*(?:개월|년|월)\s*(?:이)?전", "", t) for t in terms]
+        if not any(_durations_months(t) or _period_months(t) for t in terms):
+            terms = [re.sub(r"\d{1,3}\s*(?:개월|년|월)\s*(?:이)?전", "", s) for s in has_term]  # 계약기간을 존속기간으로 정한 경우
         by_sentence = [([*_durations_months(t), *_period_months(t)], s) for t, s in zip(terms, has_term)]
         months = [m for found, _ in by_sentence for m in found]
         term_evidence = max((x for x in by_sentence if x[0]), key=lambda x: max(x[0]))[1] if months else None

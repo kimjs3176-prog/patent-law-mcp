@@ -5,6 +5,7 @@
 """
 
 import re
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 # 단위 표기 → (종류, 기준 단위로 바꾸는 배수). 종류가 같은 값끼리만 비교한다
@@ -23,8 +24,8 @@ _UNIT = (
     "(?:" + "|".join(sorted((re.escape(u) for u in _UNITS if u not in ("초", "분", "시간", "일")), key=len, reverse=True)) + r")(?![A-Za-z])"
     r"|(?:시간|초|분(?!의\s*\d)|일)(?=[^가-힣]|$|간|동안|이상|이하|초과|미만|내지|에서|정도|씩|까지|의|로|을|를|에|은|는|이\s)"
 )
-_NUM = r"(\d+(?:,\d{3})*(?:\.\d+)?)"
-_SIGN = r"((?:(?<![\d.A-Za-z%℃])[-−–]|영하\s*)?)"  # 영하 온도에만 쓴다
+_NUM = r"(\d{1,15}(?:,\d{3}){0,6}(?:\.\d{1,15})?)"
+_SIGN = r"((?:(?<![\d.A-Za-z가-힣%℃])[-−–]|영하\s*)?)"  # 영하 온도에만 쓴다
 _TOLERANCE = re.compile(rf"(?<![\d.]){_SIGN}{_NUM}\s*({_UNIT})?\s*±\s*{_NUM}\s*({_UNIT})", re.I)
 _RANGE = re.compile(rf"(?<![\d.±]){_SIGN}{_NUM}\s*({_UNIT})?\s*(?:~|∼|～|〜|-|–|내지)\s*{_SIGN}{_NUM}\s*({_UNIT})", re.I)
 _ONE_SIDED = re.compile(rf"(?<![\d.±]){_SIGN}{_NUM}\s*({_UNIT})\s*(이상|이하|초과|미만)", re.I)
@@ -33,10 +34,13 @@ _WORD = r"[가-힣A-Za-z]+"
 _PARTICLE = re.compile(r"(?<=[가-힣])(?:으로|에서|은|는|이|가|을|를|의|에|로|와|과)$")
 # 온도·시간은 원료보다 공정에 붙는다: '55~65℃에서 30~40시간 동안 건조'의 대상은 '건조'
 _PROCESS = re.compile(
-    r"열처리|초음파|동결|건조|증숙|증자|추출|발효|숙성|가열|냉각|냉동|냉장|살균|멸균|배양|침지|수침|불림|분쇄|혼합|교반|저장|방치|정치"
-    r"|소성|농축|펀칭|팽화|압착|압출|성형|여과|세척|로스팅|볶|찌|굽|끓|삶|식히|식힌|식힘|반응|처리|보관|효소"
+    r"(?:열처리|초음파|동결|건조|증숙|증자|추출|발효|숙성|가열|냉각|냉동|냉장(?!고)|살균|멸균|배양|침지|수침|불림|분쇄|혼합|교반|저장|방치|정치"
+    r"|소성|농축|펀칭|팽화|압착|압출|성형|여과|세척|로스팅|반응|처리|보관|효소)"
+    r"(?!물|액|실|부[^가-힣]|부[은는이가를의에]|기(?!간))"  # 추출물·건조기는 공정이 아니라 물건이다
+    r"|볶|찌(?!꺼)|굽|끓|삶|식히|식힌|식힘"
 )
-_CLAUSE_BREAK = re.compile(r"[.,;\n]|(?:하|되|시키|찌|볶|굽|끓이|삶|식히)(?:고|며|거나)\s|(?:한|된|시킨|찐)\s*(?:후|뒤|다음)")
+_CLAUSE_BREAK = re.compile(r"[.,;\n]|(?:하|되|시키|찌|볶|굽|끓이|삶|식히)(?:고|며|거나)\s|(?:한|된|시킨|찐)\s*(?:후|뒤|다음)|\s(?:후|뒤|다음|이후)(?=[\s,에]|$)")
+_GENERIC_PROCESS = {"처리"}  # '효소 처리'와 '살균 처리'는 다른 공정이다
 _PROCESS_KINDS = ("온도", "시간", "압력", "회전수")
 _NOT_TARGET = {"에서", "으로", "하에", "약", "대략", "기준", "각각", "동안", "이상", "이하", "초과", "미만", "내지", "및", "또는", "상기", "온도", "시간", "함량", "범위", "정도", "총", "전체", "단계", "공정", "조건"}
 
@@ -67,28 +71,32 @@ def _target(text: str, start: int, end: int) -> str:
 
 def _processes(text: str, end: int) -> List[str]:
     """수치 바로 뒤 절에서 그 조건으로 하는 공정들. '85~95℃에서 100~140분 동안'처럼 이어진 수치는 건너뜁니다."""
-    rest = text[end:]
-    while m := re.match(rf"[^.,;\n가-힣]{{0,3}}(?:이상|이하|미만|초과|의)?\s*(?:에서|으로|로|간|동안|및|,)?\s*(?:약\s*)?{_SIGN}{_NUM}[^가-힣A-Za-z.,;]*(?:{_NUM}\s*)?(?:{_UNIT})", rest):
+    rest = text[end:end + 200]
+    for _ in range(6):
+        m = re.match(rf"[^.,;\n가-힣]{{0,3}}(?:이상|이하|미만|초과|의)?\s*(?:에서|으로|로|간|동안|및|,)?\s*(?:약\s*)?{_SIGN}{_NUM}[^가-힣A-Za-z.,;]*(?:{_NUM}\s*)?(?:{_UNIT})", rest)
+        if not m:
+            break
         rest = rest[m.end():]
     clause = _CLAUSE_BREAK.split(rest, maxsplit=1)[0][:60]
-    broken = rest[len(clause): len(clause) + 6]
+    broken = re.match(r"\S{0,6}", rest[len(clause):]).group(0)  # type: ignore[union-attr]
     # 어간이 끊는 말에 걸린 '찌고', '볶고'도 공정으로 본다
     return list(dict.fromkeys(re.sub(r"\s", "", w) for w in _PROCESS.findall(clause + re.split(r"[.,;\n]", broken)[0])))
 
 
 def _matches(product: Dict[str, Any], limit: Dict[str, Any]) -> bool:
     if limit["processes"] and product["processes"]:
-        return bool(set(limit["processes"]) & set(product["processes"]))
+        ours, theirs = set(limit["processes"]), set(product["processes"])
+        return bool((ours & theirs) - _GENERIC_PROCESS) or ours == theirs
     return bool(limit["target"]) and product["target"] == limit["target"]
 
 
 def claim_limits(element: str) -> List[Dict[str, Any]]:
     """글에 적힌 수치 범위: 원문 표기, 단위 종류, 하한·상한(기준 단위), 경계 제외 여부, 대상."""
     out: List[Dict[str, Any]] = []
-    spans: List[Tuple[int, int]] = []
+    covered = bytearray(len(element) + 1)
 
     def add(m: "re.Match[str]", kind: str, low: Optional[float], high: Optional[float], strict: bool = False) -> None:
-        spans.append(m.span())
+        covered[m.start():m.end()] = b"\x01" * (m.end() - m.start())
         out.append({"text": m.group(0).strip(), "kind": kind, "low": low, "high": high, "open": strict, **_subject_of(element, m, kind)})
 
     for m in _TOLERANCE.finditer(element):
@@ -99,12 +107,19 @@ def claim_limits(element: str) -> List[Dict[str, Any]]:
             add(m, kind, round(center - width, 9), round(center + width, 9))
     for m in _RANGE.finditer(element):
         low_sign, low, low_unit, high_sign, high, unit = m.groups()
+        shared_minus = low_sign.startswith("영하") and not high_sign
+        if shared_minus and low_unit:
+            continue  # '영하 5℃ 내지 10℃'는 위쪽 값이 영상인지 영하인지 알 수 없다
+        if shared_minus:
+            high_sign = low_sign  # '영하 10 내지 20℃'는 둘 다 영하
         kind, hi = _scale(high_sign, high, unit)
         low_kind, lo = _scale(low_sign, low, low_unit or unit)
+        if shared_minus:
+            lo, hi = min(lo, hi), max(lo, hi)
         if kind == low_kind and lo <= hi:
             add(m, kind, lo, hi)
     for m in _ONE_SIDED.finditer(element):
-        if any(s <= m.start() < e for s, e in spans):
+        if covered[m.start()]:
             continue
         kind, v = _scale(m.group(1), m.group(2), m.group(3))
         word = m.group(4)
@@ -119,18 +134,27 @@ def _subject_of(text: str, m: "re.Match[str]", kind: str) -> Dict[str, Any]:
     return {"target": target, "processes": _processes(text, m.end()) if kind in _PROCESS_KINDS else []}
 
 
-def _spec_ranges(spec: str, limit: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """제품 설명에서 같은 대상에 적힌 값. 하나로 적힌 값은 하한과 상한이 같은 범위로 봅니다."""
+@lru_cache(maxsize=8)
+def _all_values(spec: str) -> Tuple[Dict[str, Any], ...]:
+    """글에 적힌 모든 수치. 하나로 적힌 값은 하한과 상한이 같은 범위로 봅니다."""
     ranges = claim_limits(spec)
-    covered = [m.span() for rx in (_TOLERANCE, _RANGE, _ONE_SIDED) for m in rx.finditer(spec)]
+    covered = bytearray(len(spec) + 1)
+    for rx in (_TOLERANCE, _RANGE, _ONE_SIDED):
+        for m in rx.finditer(spec):
+            covered[m.start():m.end()] = b"\x01" * (m.end() - m.start())
     for m in _VALUE.finditer(spec):
-        if any(s <= m.start() < e for s, e in covered):
+        if covered[m.start()]:
             continue
         k, v = _scale(m.group(1), m.group(2), m.group(3))
         ranges.append({"text": m.group(0).strip(), "kind": k, "low": v, "high": v, "open": False, **_subject_of(spec, m, k)})
+    return tuple(ranges)
+
+
+def _spec_ranges(spec: str, limit: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """제품 설명에서 같은 대상에 적힌 값."""
     # '중량%'로 한정한 값을 제품 설명은 그냥 '%'로 적는 경우가 많다
     kind = limit["kind"]
-    return [r for r in ranges if _matches(r, limit) and (r["kind"] == kind or (r["kind"] == "%" and kind in ("중량비", "부피비")))]
+    return [r for r in _all_values(spec) if _matches(r, limit) and (r["kind"] == kind or (r["kind"] == "%" and kind in ("중량비", "부피비")))]
 
 
 def _relation(product: Dict[str, Any], limit: Dict[str, Any]) -> str:
@@ -149,6 +173,7 @@ def _relation(product: Dict[str, Any], limit: Dict[str, Any]) -> str:
 
 def compare_limits(element: str, spec: str) -> List[Dict[str, Optional[str]]]:
     """수치한정마다 제품 설명의 값과 비교한 결과."""
+    element, spec = (re.sub(r"\n+", "\n", re.sub(r"[^\S\n]+", " ", t)) for t in (element, spec))
     rows = []
     for limit in claim_limits(element):
         products = _spec_ranges(spec, limit)
