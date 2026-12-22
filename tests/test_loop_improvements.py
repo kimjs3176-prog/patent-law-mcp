@@ -318,3 +318,21 @@ def test_ambiguous_or_impossible_dates_are_rejected(bad):
 
     with pytest.raises(Exception):
         asyncio.run(mcp.call_tool("calculate_patent_deadline", {"base_date": bad, "days": 30}))
+
+
+def test_contract_review_reads_cancellation_and_sales_performance_wording():
+    """'해제'·'판매실적'으로 쓴 조항도 인식하고, 계약서 필수 기재사항(시행규칙 제9조 제2항)을 점검한다."""
+    from patent_law_mcp.tools.contract_practice import review_licensing_contract
+
+    text = """제1조(목적) 갑은 특허 제10-1099619호의 통상실시권을 을에게 허락한다.
+제2조(실시기간) 실시기간은 계약체결일로부터 3년간으로 한다.
+제3조(실시료) 을은 제품 판매금액의 3%를 실시료로 납부한다. 을은 매년 1월 31일까지 전년도 판매실적을 갑에게 보고하여야 한다.
+제4조(실시범위) 을은 대한민국 내에서 떡류 제조에 한하여 실시한다.
+제5조(양도금지) 을은 갑의 서면 동의 없이 실시권을 제3자에게 양도할 수 없다.
+제6조(해제) 갑은 을이 정당한 이유 없이 2년 이상 실시하지 않은 경우 계약을 해제할 수 있다."""
+    r = review_licensing_contract(text, "non_exclusive", "national")
+    assert {c["status"] for c in r["checklist"]} == {"PASS"}
+    barred = review_licensing_contract(text.replace("해제할 수 있다", "해제할 수 없다"), "non_exclusive", "national")
+    assert any(c["status"] == "REVIEW" and "불실시" in c["item"] for c in barred["checklist"])
+    unnamed = review_licensing_contract(text.replace("제10-1099619호", ""), "non_exclusive", "national")
+    assert any(c["status"] == "WARNING" and "특허번호" in c["comment"] for c in unnamed["checklist"])

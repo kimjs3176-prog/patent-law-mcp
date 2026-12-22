@@ -386,12 +386,12 @@ def review_licensing_contract(
 
     name = f"불실시 해지특약 ({practice['due_diligence_years']}년 내 미착수 시 해지)"
     hits = _hits(sents, r"불실시|착수하지|실시하지\s*(?:아니|않)|사업화하지\s*(?:아니|않)")
-    hits = [s for s in hits if "해지" in s]
+    hits = [s for s in hits if re.search(r"해지|해제", s)]
     if not hits:
         checklist.append(_item(name, "WARNING", "불실시를 이유로 한 해지 조항이 없습니다."))
     elif any(re.search(
-        r"해지할\s*" + _CANNOT + r"|해지하지\s*" + _NOT
-        + r"|해지(?:는|를|권은?)?\s*(?:할\s*" + _CANNOT + r"|인정되지|인정하지|허용되지|행사할\s*" + _CANNOT + r"|하지\s*" + _NOT + ")",
+        r"해[지제]할\s*" + _CANNOT + r"|해[지제]하지\s*" + _NOT
+        + r"|해[지제](?:는|를|권은?)?\s*(?:할\s*" + _CANNOT + r"|인정되지|인정하지|허용되지|행사할\s*" + _CANNOT + r"|하지\s*" + _NOT + ")",
         s,
     ) for s in hits):
         checklist.append(_item(name, "REVIEW", "불실시해도 해지할 수 없다는 취지의 문구가 있습니다.", hits[0]))
@@ -404,7 +404,7 @@ def review_licensing_contract(
         checklist.append(_item(name, "PASS", "불실시 해지 조항이 있습니다.", hits[0]))
 
     name = "매출 보고 및 장부 열람권"
-    hits = _hits(sents, r"매출|장부|회계|실사|열람")
+    hits = _hits(sents, r"매출|장부|회계|실사|열람|(?:판매|실시|생산|사업화)\s*실적")
     if not hits:
         checklist.append(_item(name, "WARNING", "매출 보고·장부 열람 조항이 없습니다. 사후 감사 지적 대상이 될 수 있습니다."))
     elif any(re.search(
@@ -468,6 +468,17 @@ def review_licensing_contract(
             ))
         else:
             checklist.append(_item(name, "PASS", f"계약기간 {_fmt_months(max(months))}.", has_term[0]))
+
+        name = f"계약서 필수 기재 — 권리 표시·금액·지급방법 ({art['contract_items']} 제2항)"
+        gaps = [label for label, pattern in (
+            ("처분하려는 권리의 표시(특허번호)", r"(?<!\d)(?:10|20|30)\s*-\s*(?:\d{4}\s*-\s*)?\d{7}|(?:특허|등록|출원)\s*(?:번호)?\s*제?\s*\d{6,}"),
+            ("처분금액(실시료)", r"실시료|기술료|처분\s*금액|대금|무상"),
+            ("지급방법·납부 시기", r"(?:납부|지급|납입|입금)(?:하|한|할|기한|방법|시기|일)|무상"),
+        ) if not _hits(sents, pattern)]
+        if gaps:
+            checklist.append(_item(name, "WARNING", f"{', '.join(gaps)}을(를) 찾지 못했습니다. 별지에 적었다면 별지를 확인하십시오."))
+        else:
+            checklist.append(_item(name, "PASS", "권리 표시와 금액·지급방법이 있습니다."))
 
     if is_exclusive:
         name = f"전용실시권 등록 ({art['exclusive_license_registration']})"
