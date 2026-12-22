@@ -46,6 +46,8 @@ def _strip_list_particle(part: str) -> str:
     has_final = (ord(m.group(1)) - 0xAC00) % 28 != 0
     return part[:-1] if has_final == (m.group(2) == "과") else part
 
+_PREAMBLE_RE = re.compile(r"\s*[^,;；]{2,80}(?:로서|에\s*있어서)\s*,\s*")
+
 METHOD_WORDS = ("방법", "공정", "제조법", "method", "process")
 APPARATUS_WORDS = ("장치", "시스템", "모듈", "기기", "센서", "설비", "기구", "apparatus", "system", "device", "machine", "assembly")
 COMPOSITION_WORDS = ("조성물", "화합물", "추출물", "균주", "제제", "소재", "composition", "compound", "extract", "strain", "formulation")
@@ -119,12 +121,18 @@ def split_claim_elements(claim: str) -> Tuple[List[str], str]:
                 last = m
                 break
         body = text[: last.start()]
-        subject = text[last.end():].strip(" .")
+        subject = text[last.end():].strip(" .,")
     else:
         body, subject = text, ""
 
+    # "~ 장치로서, …" "~ 서버에 있어서, …": 전제부는 청구 대상을 되풀이한 말이므로 첫 구성요소에서 뗀다 (종속항의 "제1항에 있어서"는 둔다)
+    preamble = _PREAMBLE_RE.match(body)
+    if preamble and matches and not is_dependent_claim(text):
+        body = body[preamble.end():]
+
     parts = []
-    chunks = re.split(r"[;；]", body)
+    # "A;와 B;의 합제"처럼 조사로 시작하는 조각은 앞 조각에 이어진 말이다
+    chunks = re.split(r"[;；](?!\s*(?:와|과|의|을|를)\s)", body)
     for p in chunks if len([c for c in chunks if c.strip()]) > 1 or not matches else _split_inline_list(body.strip(" ;；")):
         p = re.sub(r"^(?:및|또는)\s+", "", p.strip(" ,"))
         if len(p) >= 2 or re.fullmatch(r"[가-힣]", p):  # '쌀', '물' 같은 한 글자 원료
@@ -137,6 +145,10 @@ def split_claim_elements(claim: str) -> Tuple[List[str], str]:
         subject = feature.group(2).strip(" .")
         if len(characterizing) >= 4:
             parts.append(f"[특징부] {characterizing}")
+    elif limitation := re.match(r"(상기\s.*(?:하는|되는|시키는|인|한|된))\s+([^,]{2,80})$", subject):
+        # "~를 포함하고, 상기 제어부는 …하는 X": '특징으로 하는'이 없어도 뒤의 한정은 구성요소다
+        parts.append(f"[특징부] {limitation.group(1)}")
+        subject = limitation.group(2)
     return parts, subject
 
 

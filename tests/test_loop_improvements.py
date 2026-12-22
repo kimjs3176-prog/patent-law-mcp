@@ -555,3 +555,35 @@ def test_application_publication_number_label():
     from patent_law_mcp.tools.kipris_connector import parse_kr_patent_number
 
     assert parse_kr_patent_number("출원공개번호 10-2011-0091428").kind == "publication"
+
+
+# 실제 등록특허 10-1432584 청구항 1 (농촌진흥청 공동): 공정 조건은 원료가 아니라 공정에 붙는다
+DEODEOK = (
+    "더덕을 85~95℃에서 100~140분 동안 열처리하여 증숙하는 단계; 55~65℃에서 20~30시간 동안 열수 추출하여 더덕 추출물을 수득하는 단계; "
+    "증숙 및 열수추출한 더덕을 55~65℃에서 30~40시간 동안 건조하는 단계; 및 건조한 더덕의 분쇄물 중량에 대해 7 ~ 10배(w/w)의 증류수를 가하고 "
+    "발효 균주를 접종하여 35~37℃에서 7~10일간 혐기적 조건으로 발효시키는 단계를 포함하는, 폴리페놀의 함량이 증가된 더덕의 제조방법."
+)
+
+
+def test_process_conditions_of_real_claim():
+    from patent_law_mcp.tools.claim_utils import split_claim_elements
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    elements, subject = split_claim_elements(DEODEOK)
+    assert len(elements) == 4 and subject == "폴리페놀의 함량이 증가된 더덕의 제조방법"
+    spec = "더덕을 90℃에서 2시간 증숙하고, 60℃에서 24시간 열수 추출한 뒤 60℃에서 20시간 건조하고 유산균을 접종하여 40℃에서 3일간 발효한다."
+    results = [x["result"] for e in elements for x in compare_limits(e, spec)]
+    assert results == ["범위 안"] * 5 + ["범위 밖"] * 3  # 건조 시간, 발효 온도, 발효 기간
+
+
+@pytest.mark.parametrize("claim, elements, subject", [
+    ("선별 장치(100)로서, 카메라를 갖는 촬영부; 및 제어부;를 포함하는 선별 장치.", ["카메라를 갖는 촬영부", "제어부"], "선별 장치"),
+    ("관리 서버에 있어서, 저장부; 및 판단부를 포함하고, 상기 서버는, 상기 단말에 정보를 제공하는 농산물 관리 서버.",
+     ["저장부", "판단부", "[특징부] 상기 서버는, 상기 단말에 정보를 제공하는"], "농산물 관리 서버"),
+    ("이투린 A;와 펜기신 중 하나 이상의 화합물;의 합제를 유효성분으로 함유하는 방제용 조성물.",
+     ["이투린 A;와 펜기신 중 하나 이상의 화합물;의 합제"], "방제용 조성물"),
+])
+def test_real_claim_forms(claim, elements, subject):
+    from patent_law_mcp.tools.claim_utils import split_claim_elements
+
+    assert split_claim_elements(claim) == (elements, subject)
