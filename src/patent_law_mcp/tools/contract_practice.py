@@ -330,6 +330,23 @@ def _durations_days(sentence: str) -> List[int]:
     return days + [n for m in korean if (n := _ko_number(m.group(1)))]
 
 
+def _license_type_mismatch(contract_text: str, sents: List[str], is_exclusive: bool) -> Optional[str]:
+    """점검에 쓴 실시권 종류와 계약서가 설정하는 실시권이 달라 보이면 그 안내 문장."""
+    granted = {
+        kind for s in sents if not re.search(_CANNOT + r"|" + _NOT + r"|동의|승인", s)
+        for kind in re.findall(r"(전용|통상)\s*실시권(?:을|의)?\s*(?:설정|허락|부여|허여)", s)
+    }
+    title = re.search(r"(전용|통상)\s*실시(?:권|\s*계약)", contract_text[:200])
+    found = granted if len(granted) == 1 else {title.group(1)} if title and not granted else set()
+    checked, other = ("전용", "통상") if is_exclusive else ("통상", "전용")
+    if found != {other}:
+        return None
+    return (
+        f"{checked}실시 계약으로 보고 점검했으나 계약서는 {other}실시권을 정한 것으로 보입니다. "
+        f"license_type='{'non_exclusive' if is_exclusive else 'exclusive'}'로 다시 점검하십시오."
+    )
+
+
 def review_licensing_contract(
     contract_text: Annotated[str, Field(min_length=1, max_length=200_000)],
     license_type: LicenseType = "exclusive",
@@ -521,4 +538,4 @@ def review_licensing_contract(
         "checklist": checklist,
         "limitations": "문장 단위 키워드 점검입니다. 조항 간 관계·예외 조항·별지 내용은 판단하지 못합니다.",
         "legal_audit_basis": pm.audit_block("계약서"),
-    }, conclusion)
+    }, conclusion, [_license_type_mismatch(contract_text, sents, is_exclusive)])

@@ -435,3 +435,17 @@ def test_korean_month_period_and_calendar_day():
 
     assert _durations_months("계약일부터 삼개월 이내") == [3]
     assert _durations_days("삼월 이십일까지") == []
+
+
+@pytest.mark.parametrize("text, kind, hinted", [
+    ("제1조 갑은 을에게 통상실시권을 허락한다.", "exclusive", True),
+    ("제1조 갑은 을에게 전용실시권을 설정한다.", "non_exclusive", True),
+    ("제1조 갑은 을에게 전용실시권을 설정한다. 을은 갑의 동의 없이 통상실시권을 허락할 수 없다.", "exclusive", False),
+    ("제1조 갑은 을에게 통상실시권을 허락한다.", "non_exclusive", False),
+    ("기술이전 계약서. 실시료는 100만원으로 한다.", "exclusive", False),
+])
+def test_contract_review_notes_license_type_mismatch(text, kind, hinted):
+    from patent_law_mcp.tools.contract_practice import review_licensing_contract
+
+    r = review_licensing_contract(text, kind)
+    assert any("다시 점검" in a for a in r.get("assumptions", [])) is hinted
