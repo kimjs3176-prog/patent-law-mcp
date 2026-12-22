@@ -919,3 +919,18 @@ def test_rounded_shares_error_tells_how_to_fix():
     with pytest.raises(ValueError) as e:
         validate_shares([InventorShare(name=n, share_rate=0.3) for n in "가나"])
     assert "반올림" not in str(e.value)
+
+
+@pytest.mark.parametrize("claim,spec,result", [
+    ("pH 5.5~6.5로 조정하는 단계", "pH 6.0으로 조정한다", "범위 안"),
+    ("pH 5.5~6.5로 조정하는 단계", "배양액의 pH는 7.2로 맞춘다", "범위 밖"),
+    ("pH 5.5 내지 pH 6.5에서 배양하는 단계", "pH를 6으로 하여 배양한다", "범위 안"),
+    ("pH 4 이하에서 추출하는 단계", "pH 3.5에서 추출한다", "범위 안"),
+    ("pH 5.5~6.5에서 배양하는 단계", "pH 4에서 추출한다", "제품 수치 미확인"),
+    ("pH 5.5~6.5에서 배양하는 단계", "30℃에서 배양한다", "제품 수치 미확인"),
+])
+def test_ph_limits(claim, spec, result):
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    rows = compare_limits(claim, spec)
+    assert [r["result"] for r in rows] == [result] and "㏗" not in str(rows) and "pH" in rows[0]["claim_limit"]

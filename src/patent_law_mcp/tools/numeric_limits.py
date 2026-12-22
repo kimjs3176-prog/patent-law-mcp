@@ -18,6 +18,7 @@ _UNITS: Dict[str, Tuple[str, float]] = {
     "rpm": ("회전수", 1), "mpa": ("압력", 1000), "kpa": ("압력", 1), "bar": ("압력", 100),
     "㎛": ("길이", 0.001), "μm": ("길이", 0.001), "um": ("길이", 0.001), "mm": ("길이", 1), "㎜": ("길이", 1),
     "cm": ("길이", 10), "㎝": ("길이", 10), "m": ("길이", 1000),
+    "㏗": ("pH", 1),  # 'pH 5.5~6.5'는 단위가 앞에 오므로 _normalize가 뒤로 옮긴다
 }
 # '10 분말', '3 일반'의 분·일이나 '5 mg'의 m을 단위로 읽지 않도록 단위 뒤를 확인한다 ('3분의 1' 같은 분수도 제외)
 _UNIT = (
@@ -41,7 +42,7 @@ _PROCESS = re.compile(
 )
 _CLAUSE_BREAK = re.compile(r"[.,;\n]|(?:하|되|시키|찌|볶|굽|끓이|삶|식히)(?:고|며|거나)\s|(?:한|된|시킨|찐)\s*(?:후|뒤|다음)|\s(?:후|뒤|다음|이후)(?=[\s,에]|$)")
 _GENERIC_PROCESS = {"처리"}  # '효소 처리'와 '살균 처리'는 다른 공정이다
-_PROCESS_KINDS = ("온도", "시간", "압력", "회전수")
+_PROCESS_KINDS = ("온도", "시간", "압력", "회전수", "pH")
 _NOT_TARGET = {"에서", "으로", "하에", "약", "대략", "기준", "각각", "동안", "이상", "이하", "초과", "미만", "내지", "및", "또는", "상기", "온도", "시간", "함량", "범위", "정도", "총", "전체", "단계", "공정", "조건"}
 
 
@@ -171,9 +172,21 @@ def _relation(product: Dict[str, Any], limit: Dict[str, Any]) -> str:
     return "inside" if low_ok and high_ok else "overlap"
 
 
+_PH = re.compile(r"pH(?:\s*값)?(?:은|는|이|가|을|를)?\s*(\d{1,2}(?:\.\d{1,3})?(?:\s*(?:~|∼|～|〜|-|–|±|내지)\s*(?:pH\s*)?\d{1,2}(?:\.\d{1,3})?)?)(?![\d.]*\d)", re.I)
+
+
+def _normalize(text: str) -> str:
+    text = re.sub(r"\n+", "\n", re.sub(r"[^\S\n]+", " ", text))
+    return _PH.sub(lambda m: f"pH {re.sub('pH ?', '', m.group(1), flags=re.I)}㏗", text)
+
+
+def _shown(item: Dict[str, Any]) -> str:
+    return f"pH {item['text'].replace('㏗', '')}" if item["kind"] == "pH" else str(item["text"])
+
+
 def compare_limits(element: str, spec: str) -> List[Dict[str, Optional[str]]]:
     """수치한정마다 제품 설명의 값과 비교한 결과."""
-    element, spec = (re.sub(r"\n+", "\n", re.sub(r"[^\S\n]+", " ", t)) for t in (element, spec))
+    element, spec = (_normalize(t) for t in (element, spec))
     rows = []
     for limit in claim_limits(element):
         products = _spec_ranges(spec, limit)
@@ -187,8 +200,8 @@ def compare_limits(element: str, spec: str) -> List[Dict[str, Optional[str]]]:
         else:
             result = "일부만 범위 안"
         rows.append({
-            "claim_limit": f"{'·'.join(limit['processes']) or limit['target']} {limit['text']}".strip(),
-            "product_value": ", ".join(p["text"] for p in products) or None,
+            "claim_limit": f"{'·'.join(limit['processes']) or limit['target'].replace('pH', '')} {_shown(limit)}".strip(),
+            "product_value": ", ".join(_shown(p) for p in products) or None,
             "result": result,
         })
     return rows
