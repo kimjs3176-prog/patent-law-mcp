@@ -1123,3 +1123,52 @@ def test_random_limits_are_never_judged_wrongly():
             spec = rng.choice([f"{other}℃에서 {b}한 후 {value}℃에서 {a}한다", f"{a} 단계는 {value}℃에서 수행하며 {b} 단계는 {other}℃에서 수행한다"])
         results = [r["result"] for r in compare_limits(claim, spec)]
         assert results in (["범위 안" if inside else "범위 밖"], ["제품 수치 미확인"]), (claim, spec, results)
+
+
+def test_random_product_descriptions_match_known_presence():
+    """있음/없음/언급 없음을 알고 만든 제품 설명과 대조 결과가 일치한다."""
+    import random
+
+    from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
+
+    rng = random.Random(7)
+    parts = ["카메라", "온도 센서", "제어부", "히터", "펌프", "이송 롤러", "분사 노즐", "배터리", "통신 모듈"]
+    has = ["{}을(를) 구비한다.", "본체 상부에 {}이(가) 있다."]
+    lacks = ["{}은(는) 없다.", "{}을(를) 사용하지 않는다.", "별도의 {}이(가) 필요 없다."]
+
+    def attach(template: str, noun: str) -> str:
+        text = template.format(noun)
+        final = (ord(noun[-1]) - 0xAC00) % 28
+        for pair, (with_final, without) in {"을(를)": "을를", "은(는)": "은는", "이(가)": "이가"}.items():
+            text = text.replace(pair, with_final if final else without)
+        return text
+
+    for _ in range(200):
+        chosen = rng.sample(parts, 4)
+        states = [rng.choice(["has", "has", "lacks", "silent"]) for _ in chosen]
+        sentences = [attach(rng.choice(has if s == "has" else lacks), p) for p, s in zip(chosen, states) if s != "silent"]
+        rng.shuffle(sentences)
+        spec = "본 제품은 농업용 기계이다. " + " ".join(sentences)
+        claim = "; ".join(chosen[:3]) + f"; 및 {chosen[3]}를 포함하는 장치."
+        elements = verify_tech_transfer_scope_match(claim, spec)["verified_elements"]
+        assert [e["is_matched"] for e in elements] == [s == "has" for s in states], (claim, spec)
+
+
+def test_contract_clauses_judged_the_same_in_any_order():
+    import random
+
+    clauses = {
+        "불실시 해지특약": (["을이 정당한 사유 없이 계약일부터 2년 이내에 실시하지 아니하면 갑은 계약을 해지할 수 있다."],
+                      ["을이 실시하지 아니하더라도 갑은 계약을 해지할 수 없다.", "을이 5년 이내에 실시하지 아니하면 갑은 계약을 해지할 수 있다."]),
+        "매출 보고 및 장부 열람권": (["을은 매 반기 종료 후 30일 이내에 매출실적을 갑에게 보고하여야 한다."],
+                           ["을은 매출을 보고할 의무가 없다.", "갑은 을의 장부 열람을 요구할 수 없다."]),
+    }
+    others = ["을은 제품에 특허표시를 하여야 한다.", "갑은 특허권의 유효성을 보증하지 아니한다.", "계약기간은 계약체결일부터 3년으로 한다."]
+    rng = random.Random(5)
+    for _ in range(150):
+        want = {name: rng.random() < 0.5 for name in clauses}
+        body = [rng.choice(clauses[name][0 if good else 1]) for name, good in want.items()] + rng.sample(others, 2)
+        rng.shuffle(body)
+        text = "\n".join(f"제{i}조 {line}" for i, line in enumerate(body, 1))
+        items = _contract_items(text)
+        assert {name: items[name]["status"] == "PASS" for name in clauses} == want, text
