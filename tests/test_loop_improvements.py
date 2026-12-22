@@ -750,3 +750,13 @@ def test_typical_exclusive_contract_form_passes():
 ])
 def test_licensor_duty_is_not_sublicense_limit(text):
     assert _contract_items(text, "exclusive")["재실시권"]["status"] == "WARNING"
+
+
+def test_contract_reads_common_wordings():
+    items = _contract_items(
+        "가. 을은 갑의 서면 승낙을 얻어 재실시할 수 있다.\n나. 을은 특허를 전국에서 실시하며 계약기간은 36개월로 한다.\n"
+        "다. 을이 2년간 사업을 개시하지 아니하거나 실시를 중단하면 갑은 해지할 수 있다."
+    )
+    assert items["재실시권"]["status"] == items["계약 기간·실시 범위 명시"]["status"] == items["불실시 해지특약"]["status"] == "PASS"
+    late = _contract_items("을이 3년 이상 계속하여 실시하지 아니하면 갑은 해지할 수 있다.")["불실시 해지특약"]
+    assert late["status"] == "REVIEW" and "3년" in late["comment"]

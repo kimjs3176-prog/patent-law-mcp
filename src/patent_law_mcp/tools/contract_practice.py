@@ -274,7 +274,8 @@ def _period_months(sentence: str) -> List[int]:
 
 def _sentences(text: str) -> List[str]:
     # "2027. 1. 1." 같은 날짜나 "1. 특허번호" 같은 호 번호의 마침표에서는 나누지 않는다
-    parts = re.split(r"(?<=[.。])(?<!\d\.)(?<!^[가-하]\.)\s+|\n+|(?=[①②③④⑤⑥⑦⑧⑨⑩])", text)
+    lines = re.split(r"\n+|(?=[①②③④⑤⑥⑦⑧⑨⑩])", text)
+    parts = [p for line in lines for p in re.split(r"(?<=[.。])(?<!\d\.)(?<!^[가-하]\.)\s+", line.strip())]
     return [re.sub(r"\s+", " ", p).strip() for p in parts if p and p.strip()]
 
 
@@ -434,7 +435,7 @@ def review_licensing_contract(
                 checklist.append(_item(name, "PASS", "금액·기한이 기준을 충족합니다.", hits[0]))
 
     name = f"불실시 해지특약 ({practice['due_diligence_years']}년 내 미착수 시 해지)"
-    hits = _hits(_with_list_header(sents), r"불실시|착수하지|실시하지\s*(?:아니|않)|사업화하지\s*(?:아니|않)")
+    hits = _hits(_with_list_header(sents), r"불실시|(?:착수|개시)하지|실시를\s*중단|실시하지\s*(?:아니|않)|사업화하지\s*(?:아니|않)")
     hits = [s for s in hits if re.search(r"해지|해제", s)]
     if not hits:
         checklist.append(_item(name, "WARNING", "불실시를 이유로 한 해지 조항이 없습니다."))
@@ -444,16 +445,19 @@ def review_licensing_contract(
         s,
     )), None):
         checklist.append(_item(name, "REVIEW", "불실시해도 해지할 수 없다는 취지의 문구가 있습니다.", bad))
-    elif (periods := [m for s in hits for m in _durations_months(s, r"\s*(?:이내|안에|내에)")]) and max(periods) > practice["due_diligence_years"] * 12:
+    elif (periods := [
+        m for s in hits for m in [*_durations_months(s, r"\s*(?:이내|안에|내에)"),
+                                  *_durations_months(s, r"\s*(?:이상|간|동안)(?=[^\d]{0,20}(?:실시하지|착수하지|개시하지|중단|불실시))")]
+    ]) and max(periods) > practice["due_diligence_years"] * 12:
         checklist.append(_item(
             name, "REVIEW",
-            f"착수 기한 {_fmt_months(max(periods))}이 기준 {practice['due_diligence_years']}년보다 깁니다.", hits[0],
+            f"착수·불실시 기간 {_fmt_months(max(periods))}이 기준 {practice['due_diligence_years']}년보다 깁니다.", hits[0],
         ))
     else:
         checklist.append(_item(name, "PASS", "불실시 해지 조항이 있습니다.", hits[0]))
 
     name = "매출 보고 및 장부 열람권"
-    hits = _hits(sents, r"매출|장부|회계|실사|열람|(?:판매|실시|생산|제조|사업화)\s*(?:실적|현황|수량|보고)")
+    hits = _hits(sents, r"매출|장부|회계|실사|열람|(?:판매|실시|생산|제조|사업화)\s*(?:현황|수량|보고)|실적")
     if not hits:
         checklist.append(_item(name, "WARNING", "매출 보고·장부 열람 조항이 없습니다. 사후 감사 지적 대상이 될 수 있습니다."))
     elif bad := next((s for s in hits if re.search(
@@ -474,26 +478,26 @@ def review_licensing_contract(
     licensor = r"^(?:제\s*\d+\s*조\s*(?:\([^)]*\))?\s*)?[①-⑩]?\s*[\"“'‘]?갑[\"”'’]?\s*(?:은|이)"
     hits = [
         s for s in _hits(sents, limits_license)
-        if re.search(_CANNOT + r"|못|금지|승인|동의", s) and not re.search(licensor + r"|을[\"”'’]?\s*에게", s)
+        if re.search(_CANNOT + r"|못|금지|승인|동의|승낙", s) and not re.search(licensor + r"|을[\"”'’]?\s*에게", s)
     ]
     hits += [
         s for s in _hits(sents, r"재실시|제3자에게\s*(?:실시|양도)|양도")
-        if re.search(r"재실시|제3자에게\s*(?:실시|양도)|양도", s if re.search(_CANNOT + r"|못|금지|승인|동의", s) else re.sub(_PRACTICE_ACTS, "", s))
+        if re.search(r"재실시|제3자에게\s*(?:실시|양도)|양도", s if re.search(_CANNOT + r"|못|금지|승인|동의|승낙", s) else re.sub(_PRACTICE_ACTS, "", s))
     ]
     if not hits:
         checklist.append(_item(name, "WARNING", "재실시권·양도 제한 조항이 없습니다."))
     elif bad := next((
         s for s in hits for c in _clauses(s)
         if re.search(r"자유롭게", c)
-        or re.search(r"(?:승인|동의|허락)(?:은|는|이|가)?\s*(?:필요(?:하지\s*(?:아니|않)|\s*없))", c)
+        or re.search(r"(?:승인|동의|승낙|허락)(?:은|는|이|가)?\s*(?:필요(?:하지\s*(?:아니|않)|\s*없))", c)
         or (
-            re.search(r"(?:승인|동의|허락)\s*(?:없이|(?:을|를)?\s*(?:받지|얻지)\s*(?:아니하고|않고))", c)
+            re.search(r"(?:승인|동의|승낙|허락)\s*(?:없이|(?:을|를)?\s*(?:받지|얻지)\s*(?:아니하고|않고))", c)
             and re.search(r"수\s*있", c)
             and not re.search(_CANNOT, c)
         )
     ), None):
         checklist.append(_item(name, "REVIEW", "승인 없이 재실시·양도를 허용하는 문구가 있습니다.", bad))
-    elif not (limits := _hits(hits, r"승인|동의|허락|할\s*수\s*없|하지\s*못|금지|제한")):
+    elif not (limits := _hits(hits, r"승인|동의|승낙|허락|할\s*수\s*없|하지\s*못|금지|제한")):
         checklist.append(_item(
             name, "REVIEW",
             "재실시·양도 조항은 있으나 특허권자(갑)의 승인·동의를 조건으로 하는 제한 문구를 찾지 못했습니다 "
@@ -505,7 +509,7 @@ def review_licensing_contract(
 
     name = "계약 기간·실시 범위 명시"
     has_term = _hits(sents, r"(?:계약|실시|유효)\s*기간|(?<![가-힣])(?<![가-힣]\s)기간\s*[:：]")
-    has_scope = _hits(sents, r"실시(?:권)?(?:의)?\s*(?:지역|범위|분야)|지역|분야") or [
+    has_scope = _hits(sents, r"실시(?:권)?(?:의)?\s*(?:지역|범위|분야)|지역|분야|전국") or [
         s for s in _hits(sents, r"대한민국\s*(?:내|영역|영토|전역|전체)|국내(?:에서|에\s*한|로\s*한)") if re.search(r"실시|생산|제조|판매|사용", s)
     ]
     if has_term and has_scope:
@@ -538,7 +542,7 @@ def review_licensing_contract(
         gaps = [label for label, pattern in (
             ("처분하려는 권리의 표시(특허번호)", r"(?<!\d)(?:10|20|30)\s*-\s*(?:\d{4}\s*-\s*)?\d{7}|(?:특허|등록|출원)\s*(?:번호)?\s*제?\s*\d{6,}"),
             ("처분금액(실시료)", r"실시료|기술료|처분\s*금액|대금|무상"),
-            ("지급방법·납부 시기", r"(?:납부|지급|납입|입금)\s*(?:하|한|할|기한|방법|시기|일|$)|무상"),
+            ("지급방법·납부 시기", r"(?:납부|지급|납입|입금)\s*(?:하|한|할|기한|방법|시기|일|[)|]|$)|무상"),
         ) if not _hits(sents, pattern)]
         if gaps:
             checklist.append(_item(name, "WARNING", f"{', '.join(gaps)}을(를) 찾지 못했습니다. 별지에 적었다면 별지를 확인하십시오."))
