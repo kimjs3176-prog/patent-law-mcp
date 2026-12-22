@@ -23,9 +23,14 @@ def is_english(text: str) -> bool:
 
 
 _TRANSITION_RE = re.compile(
-    r"[;；]?\s*(?:을|를)?\s*(?:포함하여\s*이루어지는|포함하는|포함하고|구비하는|구비한)"
+    r"[;；]?\s*(?:을|를)?\s*(?:유효\s*성분으로\s*)?"
+    r"(?:포함하여\s*(?:이루어지는|이루어진|구성되는|구성된)|(?:포함|구비|함유)하(?:는|고|며)|(?:포함|구비|함유)한)(?![가-힣])"
     r"|(?:으로|로)\s*(?:이루어진|이루어지는|구성된|구성되는)"
 )
+# "~를 구비하고, 상기 …인 것을 특징으로 하는 X": 이 연결형 뒤는 특징부
+_LINKING_RE = re.compile(r"하(?:고|며)$")
+_FEATURE_RE = re.compile(r"특징으로\s*하는\s")
+_CLAUSE_END_RE = re.compile(r"(?:하고|되고|이고|하며|되며|이며|하여|되어|하거나|되거나|면서|있어서|에서|[가-힣](?:은|는|에))$")
 
 METHOD_WORDS = ("방법", "공정", "제조법", "method", "process")
 APPARATUS_WORDS = ("장치", "시스템", "모듈", "기기", "센서", "설비", "기구", "apparatus", "system", "device", "machine", "assembly")
@@ -54,6 +59,19 @@ def is_dependent_claim(claim: str) -> bool:
     return bool(_DEPENDENT_RE.search(head) or _DEPENDENT_EN_RE.search(head))
 
 
+def _split_inline_list(body: str) -> List[str]:
+    """세미콜론 없이 "A, B 및 C" / "A와, B와, C"로 나열한 구성요소를 나눕니다. 나열이 아니면 그대로 둡니다."""
+    parts = [p.strip() for p in re.split(r"[,，]\s*(?!\d)", body) if p.strip()]
+    if len(parts) < 2 or any(_CLAUSE_END_RE.search(p) for p in parts[:-1]):
+        return [body]
+    last = re.sub(r"^(?:및|또는)\s+", "", parts[-1])
+    parts[-1:] = [p.strip() for p in re.split(r"\s+및\s+", last) if p.strip()] if last == parts[-1] else [last]
+    if len(parts) < 3 and "및" not in body and not re.search(r"[와과],", body):
+        return [body]
+    # "이송부와, 촬영부와,": 나열 조사 제거 (받침 있으면 과, 없으면 와)
+    return [re.sub(r"(?<=[가-힣])[와과]$", "", p) if re.search(r"[와과],", body) else p for p in parts]
+
+
 def split_claim_elements(claim: str) -> Tuple[List[str], str]:
     """청구항을 (구성요소 목록, 청구 대상)으로 분해합니다.
 
@@ -72,13 +90,19 @@ def split_claim_elements(claim: str) -> Tuple[List[str], str]:
     matches = list(_TRANSITION_RE.finditer(text))
     if matches:
         last = matches[-1]
+        for m in reversed(matches):
+            rest = text[m.end():]
+            if _LINKING_RE.search(m.group(0)) and ";" not in rest and _FEATURE_RE.search(rest):
+                last = m
+                break
         body = text[: last.start()]
         subject = text[last.end():].strip(" .")
     else:
         body, subject = text, ""
 
     parts = []
-    for p in re.split(r"[;；]", body):
+    chunks = re.split(r"[;；]", body)
+    for p in chunks if len([c for c in chunks if c.strip()]) > 1 or not matches else _split_inline_list(body.strip(" ;；")):
         p = re.sub(r"^(?:및|또는)\s+", "", p.strip(" ,"))
         if len(p) >= 2:
             parts.append(p)
@@ -86,7 +110,7 @@ def split_claim_elements(claim: str) -> Tuple[List[str], str]:
     # "~를 포함하고, (특징부)하는 것을 특징으로 하는 X": 특징부는 구성요소, X가 청구 대상
     feature = re.search(r"^(.*?)(?:것을|을|를)?\s*특징으로\s*하는\s+(.+)$", subject)
     if feature:
-        characterizing = re.sub(r"\s*(?:하는|되는|인)?\s*$", "", feature.group(1).strip(" ,"))
+        characterizing = re.sub(r"\s+(?:하는|되는|인)\s*$|\s+$", "", feature.group(1).strip(" ,"))
         subject = feature.group(2).strip(" .")
         if len(characterizing) >= 4:
             parts.append(f"[특징부] {characterizing}")

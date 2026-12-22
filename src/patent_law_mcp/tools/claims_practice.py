@@ -28,6 +28,24 @@ _NEGATION = re.compile(r"없이|없는|없음|없다|없으며|미적용|미사�
 _NEGATION_BEFORE = re.compile(r"\b(?:without|no|not|lacks?|free of|absence of)\b[\w\s-]{0,12}$")
 
 
+def _has_final_consonant(ch: str) -> bool:
+    return "가" <= ch <= "힣" and (ord(ch) - 0xAC00) % 28 != 0
+
+
+def _single_syllable(token: str) -> str:
+    """'쌀을'→'쌀', '콩을'→'콩'. '마을'처럼 받침과 조사가 맞지 않으면 한 단어로 보고 빈 값을 돌려줍니다."""
+    if len(token) == 2 and token[1] == ("을" if _has_final_consonant(token[0]) else "를"):
+        return token[0]
+    return ""
+
+
+def _keyword_pattern(keyword: str) -> str:
+    """한 글자 낱말은 '물건' 속의 '물'처럼 다른 낱말의 일부와 맞지 않도록 낱말 경계와 조사까지 확인합니다."""
+    if len(keyword) == 1 and not keyword.isascii():
+        return rf"(?<![가-힣]){keyword}(?=(?:을|를|이|가|은|는|의|에|과|와|로|으로|에서|도|만)?(?![가-힣]))"
+    return re.escape(keyword.lower())
+
+
 def _stem(token: str) -> str:
     if token.isascii():
         return token.lower()
@@ -40,8 +58,9 @@ def _stem(token: str) -> str:
 def _keywords(element: str) -> List[str]:
     out: List[str] = []
     for tok in re.findall(r"[가-힣A-Za-z0-9]{2,}", element):
-        stem = _stem(tok)
-        if len(stem) >= 2 and stem not in _STOPWORDS and tok.lower() not in _STOPWORDS and stem not in out:
+        single = _single_syllable(tok)
+        stem = single or _stem(tok)
+        if (len(stem) >= 2 or single) and stem not in _STOPWORDS and tok.lower() not in _STOPWORDS and stem not in out:
             out.append(stem)
     return out
 
@@ -49,7 +68,7 @@ def _keywords(element: str) -> List[str]:
 def _present(keyword: str, spec: str) -> str:
     """'present' | 'negated' | 'absent' — 키워드 직후 짧은 범위에 부정 표현이 있으면 negated."""
     found = False
-    for m in re.finditer(re.escape(keyword.lower()), spec):
+    for m in re.finditer(_keyword_pattern(keyword), spec):
         found = True
         window = spec[m.end(): m.end() + 40]  # 같은 절 끝까지 (예: "급속 냉각 설비는 사용하지 않는다")
         window = re.split(r"[.,;\n]|하며|하고|이며", window)[0]

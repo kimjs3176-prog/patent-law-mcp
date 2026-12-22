@@ -88,3 +88,77 @@ def test_contract_review_reads_korean_amount_and_dates():
     term = next(c for k, c in items.items() if k.startswith("계약기간"))
     assert royalty["status"] == "FAIL" and "2,000,000원" in royalty["comment"]
     assert term["status"] == "REVIEW" and "5년" in term["comment"]
+
+
+# ---------------------------------------------------------------- 공보 분해·구성요소 대조·법령명
+GAZETTE_WITH_PAGE_BREAK = """(12) 등록특허공보(B1)
+(11) 등록번호 10-2061234
+(24) 등록일자 2019년12월24일
+(21) 출원번호 10-2018-0012345
+(22) 출원일자 2018년01월31일
+(73) 특허권자
+대한민국
+(54) 발명의 명칭 굳지 않는 떡의
+제조방법
+(57) 요 약
+본 발명은 떡에 관한 것이다.
+청구범위
+청구항 1
+쌀을 침지하는 단계; 및 증자하는 단계를 포함하는 떡의 제조방법.
+청구항 2
+삭제
+청구항 3
+제1항에 있어서, 침지는 12시간인 방법.
+- 2 -
+등록특허 10-2061234
+청구항 4
+제1항의 방법으로 제조된 떡.
+"""
+
+
+def test_gazette_page_breaks_multiline_title_and_dates():
+    from patent_law_mcp.tools.document_parser import parse_raw_patent_text
+
+    r = parse_raw_patent_text(GAZETTE_WITH_PAGE_BREAK)
+    assert r["title"] == "굳지 않는 떡의 제조방법"
+    assert r["claims"][2] == "제1항에 있어서, 침지는 12시간인 방법."
+    assert (r["application_date"], r["registration_date"]) == ("2018-01-31", "2019-12-24")
+    assert (r["claims_count"], r["active_claims_count"]) == (4, 3)
+    missing = parse_raw_patent_text(GAZETTE_WITH_PAGE_BREAK.replace("청구항 2\n삭제\n", ""))
+    assert any("이어지지 않습니다" in w for w in missing["warnings"])
+
+
+@pytest.mark.parametrize("claim, elements, subject", [
+    ("쌀가루 50 내지 60 중량%, 물 30 중량%, 및 당 10 중량%를 포함하는 떡 조성물", ["쌀가루 50 내지 60 중량%", "물 30 중량%", "당 10 중량%"], "떡 조성물"),
+    ("이송부와, 촬영부와, 제어부로 구성되는 선별 장치", ["이송부", "촬영부", "제어부"], "선별 장치"),
+    ("흑미 추출물을 유효성분으로 함유하는 항산화용 조성물", ["흑미 추출물"], "항산화용 조성물"),
+    ("프레임; 상기 프레임에 설치된 모터;를 구비하고, 상기 모터는 벨트를 구동하는 것을 특징으로 하는 장치",
+     ["프레임", "상기 프레임에 설치된 모터", "[특징부] 상기 모터는 벨트를 구동하는"], "장치"),
+    # 나열이 아닌 쉼표는 나누지 않는다
+    ("쌀을 침지하고, 증자하며, 냉각하는 단계를 포함하는 방법", ["쌀을 침지하고, 증자하며, 냉각하는 단계"], "방법"),
+    ("상기 본체는, 모터 및 벨트를 포함하는 장치", ["상기 본체는, 모터 및 벨트"], "장치"),
+])
+def test_claim_elements_without_semicolons(claim, elements, subject):
+    from patent_law_mcp.tools.claim_utils import split_claim_elements
+
+    assert split_claim_elements(claim) == (elements, subject)
+
+
+def test_single_syllable_ingredient_keywords():
+    from patent_law_mcp.tools.claims_practice import _keywords, _present
+
+    assert _keywords("쌀을 침지하는 단계") == ["쌀", "침지"]
+    assert "마" not in _keywords("마을을 표시하는 화면") and "마" not in _keywords("마을 표시")
+    assert _present("물", "이 물건은 가열한다") == "absent"
+    assert _present("물", "반죽에 물을 넣는다") == "present"
+
+
+def test_law_abbreviation_and_paragraph_input():
+    from patent_law_mcp.tools.law_lookup import _normalize_law_name, article_code
+
+    assert _normalize_law_name("국가계약법 시행령") == "국가를 당사자로 하는 계약에 관한 법률 시행령"
+    assert _normalize_law_name("「특허법」") == "특허법"
+    assert article_code("제83조 제1항 제1호") == "008300"
+    assert article_code("제15조의2제1항") == "001502"
+    with pytest.raises(ValueError):
+        article_code("제83조부터 제85조")
