@@ -164,6 +164,10 @@ def calculate_royalty_estimate(
                 result["basis"] = f"{art['sale_price_basis']} 제2호 — 유사 특허권등 매매실례가격 (대표값 선택 근거는 별도 기록)"
             else:
                 warnings.append(f"실시료 추정총액도 매매실례가격도 없으면 지식재산처장이 발명기관의 장과 협의하여 정합니다 ({art['royalty_estimation']} 제4항).")
+        elif comparable_sale_prices_krw:
+            warnings.append(
+                f"입력한 매매실례가격은 쓰지 않았습니다. 실시료 추정총액을 계산할 수 있으면 그 금액이 기준입니다 ({art['sale_price_basis']} 제1호)."
+            )
         result["procedure"] = f"매각은 경쟁입찰이 원칙입니다 ({art['exclusive_competitive_bidding']})."
 
     if purpose == "license" and license_type == "exclusive":

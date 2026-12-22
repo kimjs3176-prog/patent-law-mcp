@@ -626,6 +626,7 @@ def evaluate_exclusive_renewal(
         apply_by = contract_end_date - timedelta(days=deadline)
         while holiday_name(apply_by) is not None:  # 거꾸로 세는 기한은 휴일이라고 뒤로 미룰 수 없다
             apply_by -= timedelta(days=1)
+    late_note = ""
     missing: List[str] = []
     unchecked = [k for k, met in checks.items() if met is None]
     if revenue_insufficient_for_period is None:
@@ -635,6 +636,9 @@ def evaluate_exclusive_renewal(
         decision, assessment = "부적격", "갱신 불가 — 사업화 실적이나 계속된 사업화 노력이 있어야 합니다 (제10조 제3항)"
     elif not on_time:
         decision, assessment = "부적격", "신청 기한 경과 (제10조 제4항)"
+        late_note = (
+            f" 신청 마감은 {day_text(apply_by)}이었습니다." if contract_end_date else ""
+        ) + " 마감 전에 이미 신청했다면 신청일을 확인해 다시 판단하십시오."
     elif not grounds and not revenue_insufficient_for_period and unchecked:
         missing += unchecked + (["has_commercialization_record_or_effort"] if effort_unknown else [])
         decision = "판단보류"
@@ -654,7 +658,7 @@ def evaluate_exclusive_renewal(
     conclusion = {
         "적격": f"갱신을 신청할 수 있습니다. 사유: {'; '.join(grounds)}. 만료 {deadline}일 전까지 신청하십시오.",
         "조건부": "고시 제10조 제1항 사유는 없지만 사업화수익이 전용실시기간에 비해 부족하므로, 발명기관·수탁기관과 협의하면 갱신을 허락받을 수 있습니다 (같은 조 제2항).",
-        "부적격": f"갱신할 수 없습니다. 사유: {assessment.removeprefix('갱신 불가 — ')}.",
+        "부적격": f"갱신할 수 없습니다. 사유: {assessment.removeprefix('갱신 불가 — ')}.{late_note}",
         "판단보류": (
             "갱신 사유는 있지만, 사업화 실적이 있거나 사업화 노력을 계속했는지 확인해야 판단할 수 있습니다 (고시 제10조 제3항)."
             if grounds or revenue_insufficient_for_period

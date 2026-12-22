@@ -449,3 +449,14 @@ def test_contract_review_notes_license_type_mismatch(text, kind, hinted):
 
     r = review_licensing_contract(text, kind)
     assert any("다시 점검" in a for a in r.get("assumptions", [])) is hinted
+
+
+def test_late_renewal_states_deadline_and_unused_sale_prices_are_flagged(monkeypatch):
+    from patent_law_mcp.tools import employee_invention_practice as ei
+    from patent_law_mcp.tools.national_disposal import calculate_royalty_estimate
+
+    monkeypatch.setattr(ei, "today_kst", lambda: date(2026, 12, 22))
+    r = ei.evaluate_exclusive_renewal(10**7, 10**8, contract_end_date=date(2027, 1, 5), revenue_insufficient_for_period=True)
+    assert "2026-12-04" in r["conclusion"] and "이미 신청했다면" in r["conclusion"]
+    sale = calculate_royalty_estimate([10000], 0.2, [1000], purpose="sale", comparable_sale_prices_krw=[3_000_000])
+    assert any("매매실례가격은 쓰지 않았습니다" in w for w in sale["warnings"])
