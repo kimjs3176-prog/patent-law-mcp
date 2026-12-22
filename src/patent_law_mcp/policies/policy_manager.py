@@ -259,6 +259,13 @@ def policy_for(profile: Optional[str] = None) -> PolicyManager:
         return policy_manager
     if profile not in PROFILE_FILES:
         raise ValueError(f"profile은 {', '.join(PROFILE_FILES)} 중 하나여야 합니다 (입력: {profile!r}).")
+    # 운영자가 PATENT_LAW_MCP_POLICY_FILE로 바꾼 기준표가 같은 프로파일이면 그 파일을 쓴다 (기본 파일로 되돌아가지 않음)
+    if os.environ.get("PATENT_LAW_MCP_POLICY_FILE"):
+        try:
+            if policy_manager.profile == profile:
+                return policy_manager
+        except Exception:  # noqa: BLE001 — 덮어쓴 파일을 읽지 못하면 프로파일 기본 파일을 쓴다
+            pass
     if profile not in _profile_managers:
         _profile_managers[profile] = PolicyManager(PROFILE_FILES[profile])
     return _profile_managers[profile]

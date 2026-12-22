@@ -95,7 +95,7 @@ def test_rights_status_uses_verified_fetch(fake_http):
 
 
 def test_conflicting_registration_dates_stop_calculation(monkeypatch):
-    monkeypatch.setattr("patent_law_mcp.tools.kipris_connector.fetch_patent_smart", lambda *_: {
+    monkeypatch.setattr("patent_law_mcp.tools.kipris_connector.fetch_patent_smart", lambda *_, **__: {
         "found": True, "register_date": "20230101", "application_date": "20220101",
     })
     r = check_patent_rights_status("10-1070281", registration_date=date(2023, 1, 2), paid_through_year=3)
@@ -161,7 +161,7 @@ def test_unknown_supplementation_pauses_annuity_and_portfolio_after_late_period(
 
 def test_future_rows_use_projected_expiry_and_extra_holiday():
     actual = calculate_annuity_schedule(
-        date(2023, 9, 15), date(2021, 1, 1), as_of=date(2026, 12, 14),
+        date(2023, 9, 15), date(2021, 1, 1), paid_through_year=3, as_of=date(2026, 12, 14),
         extra_holidays=[date(2027, 3, 15)], upcoming=1,
     )
     row = actual["schedule"][0]
@@ -174,7 +174,7 @@ def test_future_rows_use_projected_expiry_and_extra_holiday():
 
 def test_legacy_possible_justified_reason_not_unconditionally_estimated_expired():
     result = calculate_annuity_schedule(
-        date(2023, 9, 15), date(2021, 1, 1), as_of=date(2027, 10, 15),
+        date(2023, 9, 15), date(2021, 1, 1), paid_through_year=3, as_of=date(2027, 10, 15),
         additional_payment_expiry=date(2027, 3, 15), upcoming=1,
     )
     assert result["status"].startswith("구법상 정당한 사유 회복 검토")

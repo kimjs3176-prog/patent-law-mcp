@@ -139,15 +139,24 @@ def _google_fetch_page(q: Dict[str, str]) -> Dict[str, Any]:
         return {"error": "Google Patents 검색 응답을 해석하지 못했습니다 (화면 구조 변경 가능)."}
 
 
+def _is_utility_model(publication_number: str) -> bool:
+    """KR 실용신안 문헌(공개 U, 등록 Y1·Y2)."""
+    return bool(re.search(r"(?:U|Y\d?)$", publication_number))
+
+
 def search_google_patents(
-    query: str, applicant: Optional[str], year: int, page: int, page_size: int, refresh: bool = False
+    query: str, applicant: Optional[str], year: int, page: int, page_size: int, refresh: bool = False,
+    include_utility_models: bool = True,
 ) -> Dict[str, Any]:
     """Google Patents 공개 검색 (한국 문헌). 공식 API가 아니며 접속 제한이 걸리면 found=False."""
     base = {"q": query, "country": "KR"}
     if applicant:
         base["assignee"] = applicant
     # 날짜 조건(after/before)은 Google 쪽에서 오류가 나 보내지 않고, 받은 결과에서 출원일 연도로 거른다
-    cache_key = "google:" + "&".join(f"{k}={v}" for k, v in sorted(base.items())) + f":year={year}:page={page}:size={page_size}"
+    cache_key = (
+        "google:" + "&".join(f"{k}={v}" for k, v in sorted(base.items()))
+        + f":year={year}:page={page}:size={page_size}:um={int(include_utility_models)}"
+    )
     if not refresh and (hit := cache.get("search", cache_key, ttl_hours=24)):
         return hit
 
@@ -169,6 +178,10 @@ def search_google_patents(
     items = items[offset:offset + page_size]
     if year:
         items = [x for x in items if x["filing_date"].startswith(str(year))]
+    dropped_utility = 0
+    if not include_utility_models:
+        kept = [x for x in items if not _is_utility_model(x["publication_number"])]
+        dropped_utility, items = len(items) - len(kept), kept
     result: Dict[str, Any] = {
         "found": bool(items),
         "source": "Google Patents 공개 검색 (비공식, KIPRIS 인증키 없음)",
@@ -183,6 +196,8 @@ def search_google_patents(
             "등록·공개번호로 fetch_patent_smart를 호출하면 상세를 번호 검증과 함께 확인할 수 있습니다."
         ),
     }
+    if dropped_utility:
+        result["utility_model_filter_note"] = f"실용신안 {dropped_utility}건을 이 쪽 결과에서 뺐습니다 (include_utility_models=false)."
     if year:
         result["year_filter_note"] = (
             f"출원연도 {year}는 Google 검색 조건이 아니라 이 쪽({page}쪽) 결과 안에서만 거른 것입니다. "
@@ -216,7 +231,7 @@ def search_patents(
     """
     key = settings.kipris_api_key
     if not key:
-        fallback = search_google_patents(query, applicant, year, page, page_size, refresh)
+        fallback = search_google_patents(query, applicant, year, page, page_size, refresh, include_utility_models)
         if fallback.get("found") or "error" not in fallback:
             return fallback
         return {
@@ -240,7 +255,8 @@ def search_patents(
 
     cache_key = f"{op}:" + "&".join(f"{k}={v}" for k, v in sorted(params.items()) if k != "ServiceKey")
     if not refresh and (hit := cache.get("search", cache_key, ttl_hours=24)):
-        return hit
+        # 캐시는 여러 사용자가 함께 쓴다 — 처음 검색한 사람의 키 사용 표시를 그대로 보여 주지 않는다
+        return {**hit, "key_used": key_used_label(), "cached": True}
     kipris_error = None
     try:
         resp = net.http_get(f"{KIPRIS_SEARCH_BASE}/{op}", params=params, timeout=settings.request_timeout_seconds)
@@ -258,7 +274,7 @@ def search_patents(
         kipris_error = f"KIPRIS: {mask_key(str(e), key)}"
     if kipris_error:
         # 인증키 한도 초과·키 오류·장애 때도 검색이 끊기지 않도록 Google Patents로 대신한다
-        fallback = search_google_patents(query, applicant, year, page, page_size, refresh)
+        fallback = search_google_patents(query, applicant, year, page, page_size, refresh, include_utility_models)
         if fallback.get("found") or "error" not in fallback:
             return {**fallback, "kipris_error": kipris_error,
                     "source": fallback["source"].replace("KIPRIS 인증키 없음", "KIPRIS 실패로 대체")}
@@ -277,5 +293,5 @@ def search_patents(
         "note": "KIPRIS가 준 순서·값 그대로입니다. 권리 상태는 조회 시점 기준이며 상세는 fetch_patent_smart로 확인하십시오.",
     }
     if result["found"]:
-        cache.put("search", cache_key, result)
+        cache.put("search", cache_key, {k: v for k, v in result.items() if k != "key_used"})
     return result

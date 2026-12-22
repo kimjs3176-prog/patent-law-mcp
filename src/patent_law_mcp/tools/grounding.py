@@ -12,7 +12,7 @@ from pydantic import Field
 
 from patent_law_mcp.upstream import summary_grounding
 
-_FIGURE_TOKEN_RE = re.compile(r"[0-9]+(?:[.,][0-9]+)*(?:\s*[~∼～〜\-–]\s*[0-9]+(?:[.,][0-9]+)*)?\s*(?:%|배|시간|분|초|일|개월|년|회|원|kWh|킬로와트시)")
+_FIGURE_TOKEN_RE = re.compile(r"(?<![0-9.,])[0-9]+(?:[.,][0-9]+)*(?:\s*[~∼～〜\-–]\s*[0-9]+(?:[.,][0-9]+)*)?\s*(?:%|배|시간|분|초|일|개월|년|회|원|kWh|킬로와트시)")
 
 
 def _figure_tokens(text: str) -> List[str]:
@@ -22,9 +22,18 @@ def _figure_tokens(text: str) -> List[str]:
 SectionMode = Literal["auto", "sections_only", "whole_text"]
 
 
+def _scope_label(whole: bool, text: str) -> str:
+    if not whole:
+        return "기술분야·발명요약·농산업활용·상용화전망 섹션"
+    # 전체 텍스트를 '## 발명요약' 한 섹션으로 감싸 검사하므로, 본문 안의 다른 '## ' 제목 뒤는 검사 범위 밖이다
+    if re.search(r"^##\s", text, re.M):
+        return "전체 텍스트 중 첫 '## ' 제목 앞까지 (그 뒤 섹션은 검사하지 않음 — section_mode='sections_only'를 쓰거나 제목을 빼고 다시 실행)"
+    return "전체 텍스트"
+
+
 def ground_summary_figures(
-    summary_text: Annotated[str, Field(min_length=1)],
-    source_text: Annotated[str, Field(min_length=1)],
+    summary_text: Annotated[str, Field(min_length=1, max_length=50_000)],
+    source_text: Annotated[str, Field(min_length=1, max_length=300_000)],
     section_mode: SectionMode = "auto",
 ) -> Dict[str, Any]:
     """작성된 요약문에서 원문에 없는 효과 수치('30% 절감', '2배 향상', '3시간 단축', '99% 이상의 신뢰도' 등)를 찾아,
@@ -56,6 +65,6 @@ def ground_summary_figures(
         "sanitized_text": sanitized,
         "changed": sanitized != summary_text,
         "removed_figures": removed,
-        "scope": "전체 텍스트" if whole else "기술분야·발명요약·농산업활용·상용화전망 섹션",
+        "scope": _scope_label(whole, summary_text),
         "upstream": "patent-summary-wizard summaryGrounding.ts",
     }

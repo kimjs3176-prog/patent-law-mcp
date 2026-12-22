@@ -11,7 +11,9 @@ from fractions import Fraction
 from decimal import Decimal
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from patent_law_mcp.answer import lead
 
 from patent_law_mcp.policies.policy_manager import PolicyManager, ProfileName, policy_for, policy_manager
 from patent_law_mcp.tools.contract_practice import require_choice
@@ -27,10 +29,10 @@ def process_invention_disclosure(
     title: str,
     inventor_names: Annotated[List[str], Field(min_length=1)],
     research_source: str = "국가 R&D 연구과제",
-    has_prior_publication: bool = False,
-    is_within_official_duties: bool = True,
+    has_prior_publication: Optional[bool] = None,
+    is_within_official_duties: Optional[bool] = None,
     profile: Optional[ProfileName] = None,
-    has_advance_succession_rule: bool = True,
+    has_advance_succession_rule: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """직무발명 신고를 접수하고 승계 심의 안건 초안을 만듭니다 (국유특허·공공연구기관·민간 기업 프로파일).
 
@@ -38,30 +40,42 @@ def process_invention_disclosure(
         title: 발명의 명칭
         inventor_names: 발명자 이름 목록
         research_source: 연구 재원 (예: "국가 R&D 연구과제")
-        has_prior_publication: 출원 전 논문·학회 등으로 공개했는지 여부
-        is_within_official_duties: 직무 범위 내 발명인지 여부
+        has_prior_publication: 출원 전 논문·학회 등으로 공개했는지 여부 (모르면 비움)
+        is_within_official_duties: 직무 범위 내 발명인지 여부 (모르면 비움)
         profile: "national", "public_research", "private_company". 비우면 기본 프로파일
-        has_advance_succession_rule: (기관·기업 프로파일) 예약승계 계약 또는 근무규정이 있는지 여부
+        has_advance_succession_rule: (기관·기업 프로파일) 예약승계 계약 또는 근무규정이 있는지 여부 (모르면 비움)
     """
     pm = policy_for(profile)
     if not inventor_names or not all(n.strip() for n in inventor_names):
         raise ValueError("발명자를 1명 이상 입력하십시오.")
-    if not is_within_official_duties:
-        return {
+    if is_within_official_duties is False:
+        return lead({
             "status": "자유발명 판정 검토",
             "legal_basis": "발명진흥법 제2조 제2호 (직무발명의 정의)",
             "action_required": "직무 범위 밖 발명이면 승계 대상이 아닙니다. 판단 근거를 기록하고 발명자에게 통지하십시오.",
-        }
+        }, "직무 범위 밖 발명이면 직무발명이 아니므로 승계 대상이 아닙니다. 판단 근거를 기록하고 발명자에게 통지하십시오.")
 
     art = pm.articles
     novelty = (
         "출원 전 공개 이력이 있어 공지예외 주장(특허법 제30조, 공개일부터 12개월 이내 출원) 필요 여부를 검토하십시오."
         if has_prior_publication
         else "신고 기준 출원 전 공개 이력 없음 (발명자 확인 필요)"
+        if has_prior_publication is False
+        else "출원 전 공개 여부 미확인 — 공개했다면 공개일부터 12개월 이내에 공지예외 주장과 함께 출원해야 합니다 (특허법 제30조)"
     )
+    unknown = {
+        "is_within_official_duties": "직무 범위 내 발명이라고 보고 작성했습니다. 직무 범위 밖이면 승계 대상이 아닙니다.",
+        "has_prior_publication": "출원 전 공개 여부를 받지 못했습니다. 공개했다면 공개일부터 12개월이 출원 한도입니다.",
+    }
+    missing = [k for k, v in (("is_within_official_duties", is_within_official_duties), ("has_prior_publication", has_prior_publication)) if v is None]
+    urgent = " 출원 전 공개 이력이 있으므로 공개일부터 12개월 이내 출원 여부를 먼저 확인하십시오." if has_prior_publication else ""
     if not pm.is_national:
         months = pm.section("invention_procedure")["succession_notice_months"]
-        return {
+        if has_advance_succession_rule is None:
+            missing.append("has_advance_succession_rule")
+            unknown["has_advance_succession_rule"] = "예약승계 규정(계약·근무규정)이 있는지에 따라 승계 시점과 통지 의무가 달라집니다."
+        return lead({
+            **({"decision": "판단보류" if has_advance_succession_rule is None else "조건부", "missing_fields": missing} if missing else {}),
             "status": "직무발명 신고 접수",
             "legal_basis": pm.metadata["parent_regulation"],
             "invention_title": title,
@@ -72,6 +86,9 @@ def process_invention_disclosure(
                 f"예약승계 규정 있음: 권리는 발명 완성 때부터 사용자에게 승계됩니다. 승계하지 않으려면 통지를 받은 날부터 "
                 f"{months}개월 이내에 발명자에게 알려야 합니다 ({_cite_paragraph(art['succession_notice'], '제1항')})."
                 if has_advance_succession_rule
+                else f"예약승계 규정 유무 미확인: 규정이 있으면 발명 완성 때부터 승계되고 승계하지 않을 때만 {months}개월 이내에 알립니다. "
+                f"규정이 없으면 {months}개월 이내에 승계 여부를 서면으로 알려야 하며, 알리지 않으면 승계를 포기한 것으로 봅니다 ({art['succession_notice']})."
+                if has_advance_succession_rule is None
                 else f"예약승계 규정 없음: 통지를 받은 날부터 {months}개월 이내에 승계 여부를 서면으로 알려야 하며, "
                 f"알리지 않으면 승계를 포기한 것으로 봅니다 ({_cite_paragraph(art['succession_notice'], '제2항·제3항')})."
             ),
@@ -80,15 +97,25 @@ def process_invention_disclosure(
                 (
                     f"2. 승계하지 않을 경우에만 {months}개월 이내 발명자에게 통지 (승계 시 별도 통지 불요)"
                     if has_advance_succession_rule
+                    else f"2. 예약승계 규정 유무 확인 후 {months}개월 이내에 통지 (규정이 없으면 승계할 때도 통지해야 함)"
+                    if has_advance_succession_rule is None
                     else f"2. 통지를 받은 날부터 {months}개월 이내에 승계 여부 서면 통지 (기한 경과 시 승계 포기 간주)"
                 ),
                 f"3. 승계 시 출원 진행, 보상은 {pm.metadata['notice_name']} 기준 ({art['disposal_compensation']})",
             ],
             "legal_audit_basis": pm.audit_block("승계"),
-        }
+        }, (
+            f"예약승계 규정이 있으므로 발명 완성 때부터 승계됩니다. 승계하지 않으려면 통지받은 날부터 {months}개월 이내에 발명자에게 알리십시오."
+            if has_advance_succession_rule
+            else "예약승계 규정이 있는지 확인해야 승계 시점과 통지 의무를 정할 수 있습니다. "
+            f"확인 전이라도 통지받은 날부터 {months}개월 이내에 승계 여부를 서면으로 알리면 안전합니다."
+            if has_advance_succession_rule is None
+            else f"예약승계 규정이 없으므로 통지받은 날부터 {months}개월 이내에 승계 여부를 서면으로 알려야 합니다. 알리지 않으면 승계를 포기한 것으로 봅니다."
+        ) + urgent, [unknown[k] for k in missing])
 
     reg = pm.section("registration_compensation")
-    return {
+    return lead({
+        **({"decision": "조건부", "missing_fields": missing} if missing else {}),
         "status": "국가 승계 심의 대상 접수",
         "legal_basis": pm.metadata["parent_regulation"],
         "invention_title": title,
@@ -105,7 +132,7 @@ def process_invention_disclosure(
         "succession_considerations": f"국가승계 결정 시 현재 또는 장래의 실용적 가치 및 산업상 이용가능성 등을 고려 ({art['succession_considerations']})",
         "succession_rule": (
             "발명기관의 장이 직무발명 해당 여부와 국가승계 여부를 결정하고, 승계하지 않기로 하면 신고를 받은 날부터 4개월 이내에 "
-            "발명자에게 서면 통지 (영 제6조 제1항). 승계하면 지체 없이 국가 명의로 출원하고 외국 출원 여부를 결정 (영 제7조 제1항)"
+            "발명자에게 서면 통지 (규정 제6조 제1항). 승계하면 지체 없이 국가 명의로 출원하고 외국 출원 여부를 결정 (규정 제7조 제1항)"
         ),
         "applicant_name_rule": (
             f"국가 명의 출원 시 부기하는 발명기관의 장 명칭: 중앙행정기관은 그 기관장 명칭, 합의제 행정기관은 그 기관 명칭, "
@@ -114,14 +141,15 @@ def process_invention_disclosure(
         "administrative_steps": [
             "1. 직무발명신고서·성질 설명서·요약서를 발명기관의 장에게 제출 (시행규칙 제2조 제1항)",
             "2. 직무발명심의위원회 안건 상정 (직무 해당 여부·국가 승계 여부 의결)",
-            "3. 승계하지 않으면 신고일부터 4개월 이내 발명자에게 서면 통지 (영 제6조 제1항)",
-            f"4. 승계하면 발명기관의 장이 지체 없이 국가 명의로 출원 — 발명기관의 장 명칭 부기 ({art['applicant_name_annotation']}), 외국 출원 여부 결정 (영 제7조 제1항)",
+            "3. 승계하지 않으면 신고일부터 4개월 이내 발명자에게 서면 통지 (규정 제6조 제1항)",
+            f"4. 승계하면 발명기관의 장이 지체 없이 국가 명의로 출원 — 발명기관의 장 명칭 부기 ({art['applicant_name_annotation']}), 외국 출원 여부 결정 (규정 제7조 제1항)",
             f"5. 등록결정 후 국가직무발명특허권등 등록요청서(별지 제2호서식)에 의견서·결정서 사본·보상금 서류 첨부해 요청 ({art['registration_request']})",
             f"6. 등록보상금 지급 (특허 {reg['patent']:,}원·실용신안 {reg['utility_model']:,}원·디자인 {reg['design']:,}원 범위, "
             f"동일 발명 1회, {art['registration_compensation']}) — calculate_registration_compensation으로 발명자별 배분",
         ],
         "legal_audit_basis": pm.audit_block("등록보상금"),
-    }
+    }, "직무발명심의위원회에 올려 직무 해당 여부와 국가 승계 여부를 결정하십시오. 승계하지 않으면 신고일부터 4개월 이내에 발명자에게 서면 통지하고, "
+       "승계하면 지체 없이 국가 명의로 출원합니다." + urgent, [unknown[k] for k in missing])
 
 
 def _national() -> PolicyManager:
@@ -157,6 +185,7 @@ def apply_compensation_reduction(
 
 
 class InventorShare(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, description="발명자 이름")
     share_rate: float = Field(..., gt=0, le=1, description="기여 지분 (0~1 소수, 예: 0.7)")
     employment_status: EmploymentStatus = Field("employed", description="수령 시점 신분: employed(재직) / retired(퇴직)")
@@ -273,7 +302,7 @@ def calculate_disposal_compensation(
                 row["estimated_tax_krw"] = int(round(income_tax * (1 + tax["local_income_tax_ratio"])))
                 row["tax_note"] = f"한계세율 {s.marginal_income_tax_rate:.0%} + 지방소득세로 추정. 실제 세액은 급여 원천징수·연말정산에서 확정"
             else:
-                row["estimated_tax_krw"] = None
+                row["estimated_tax_krw"] = None if taxable else 0
                 row["tax_note"] = "과세분은 다른 근로소득과 합산해 원천징수·연말정산 (세액 추정은 marginal_income_tax_rate 입력 시)" if taxable else "전액 비과세"
         else:
             row["income_type"] = "기타소득 (퇴직 후 수령)"
@@ -296,7 +325,27 @@ def calculate_disposal_compensation(
             row["net_payout_krw"] = payout - row["estimated_tax_krw"]
         table.append(row)
 
-    return {
+    split = ", ".join(f"{row['inventor_name']} {row['gross_compensation_krw']:,}원" for row in table)
+    untaxed = [row["inventor_name"] for row in table if row["net_payout_krw"] is None]
+    conclusion = f"발명자 보상금은 총 {pool:,}원입니다 ({split}, 세전)."
+    if pool == 0:
+        conclusion = "지급할 발명자 보상금이 없습니다 (0원)" + (f". 감액 사유: {reduction['ground']} ({reduction['basis']})" if reduction else "") + "."
+    elif untaxed:
+        conclusion += f" 비과세 한도(연 {limit:,}원)를 넘는 과세분이 있어 세후 금액은 원천징수 후 확정됩니다 (해당: {', '.join(untaxed)})."
+    elif not any(row["taxable_krw"] for row in table):
+        conclusion += " 전액 비과세입니다."
+    else:
+        conclusion += " 세후 금액은 추정치입니다."
+    if pm.is_national and reduction is None and pool < contract_income_krw // 2:
+        conclusion += f" 다만 규정 문언상 하한(처분수입금의 50%, {contract_income_krw // 2:,}원)보다 적어 적용 기준을 지식재산처에 확인해야 합니다."
+    no_history = [s.name for s in shares if "tax_free_used_this_year_krw" not in s.model_fields_set and not s.is_controlling_shareholder]
+    no_status = [s.name for s in shares if "employment_status" not in s.model_fields_set]
+    assumptions = [
+        f"{', '.join(no_history)}: 올해 다른 직무발명보상금을 받은 적이 없다고 보고 비과세 한도 전액을 적용했습니다." if no_history and pool else None,
+        f"{', '.join(no_status)}: 재직 중이라고 보고 근로소득으로 구분했습니다. 퇴직자면 기타소득(원천징수 {tax['retired_withholding_rate']:.0%})입니다." if no_status and pool else None,
+        "직접비용 0원 기준입니다. 공제할 비용이 있으면 보상금이 줄어듭니다." if deduct and direct_expenses_krw == 0 and pool else None,
+    ]
+    return lead({
         "regulatory_basis": art["disposal_compensation"],
         "compensation_base_krw": base,
         "compensation_base_note": base_note,
@@ -328,7 +377,7 @@ def calculate_disposal_compensation(
             "보상금 감액 사유(고시 별표 1: 통지 전 자기 명의 출원·미신고 출원·비밀유지 위반) 해당 여부 점검",
         ],
         "legal_audit_basis": pm.audit_block("처분보상금", "보상 비율", "특수관계"),
-    }
+    }, conclusion, assumptions)
 
 
 ApplicantScale = Literal["farmer", "sme", "middle", "large"]
@@ -368,14 +417,14 @@ def evaluate_unutilized_free_license(
             if registration_years_elapsed < threshold
             else "실시(계약) 이력이 있어 미활용 특허 요건에 해당하지 않습니다."
         )
-        return {
+        return lead({
             "decision": "부적격",
             "missing_fields": [],
             "eligible_for_free_license": False,
             "reason": reason,
             "alternatives": f"유상 통상실시 또는 무상 처분 사유({art['free_disposal_grounds']}) 해당 여부를 검토하십시오.",
             "legal_audit_basis": pm.audit_block("무상실시"),
-        }
+        }, f"미활용 특허 무상실시 대상이 아닙니다. {reason}")
 
     missing = {}
     if has_prior_license is None:
@@ -392,7 +441,13 @@ def evaluate_unutilized_free_license(
         )
 
     decision = "판단보류" if has_prior_license is None else ("조건부" if missing else "적격")
-    return {
+    todo = " ".join(missing.values())
+    conclusion = {
+        "적격": f"미활용 특허 무상 통상실시 대상입니다 (최대 {max_years}년).",
+        "조건부": f"기간·미실시 요건은 충족하지만 공동권리 확인이 남았습니다. {todo}",
+        "판단보류": f"등록 후 {threshold}년 기준은 충족하지만 실시 이력을 확인해야 판단할 수 있습니다. {todo}",
+    }[decision]
+    return lead({
         "decision": decision,
         "eligible_for_free_license": None if missing else True,
         "reason": f"등록 후 {registration_years_elapsed}년으로 기간 기준({threshold}년) 충족. "
@@ -429,21 +484,23 @@ def evaluate_unutilized_free_license(
             f"신청자가 다수이면 과당경쟁 방지를 위해 실시자 수를 제한할 수 있고, 기준은 ① 사업계획서의 실현가능성 ② 신청순서 ({art['licensee_limit']})"
         ),
         "legal_audit_basis": pm.audit_block("무상실시"),
-    }
+    }, conclusion)
 
 
 def evaluate_exclusive_renewal(
     cumulative_commercial_revenue_krw: Annotated[int, Field(ge=0)],
     cumulative_investment_krw: Annotated[int, Field(ge=0)],
     expiry_days_remaining: int,
-    followup_research_or_regulatory_tests: bool = False,
-    diplomatic_or_defense_need: bool = False,
-    only_licensee_can_practice: bool = False,
-    inventor_info_unavailable: bool = False,
-    revenue_insufficient_for_period: bool = False,
-    has_commercialization_record_or_effort: bool = True,
+    followup_research_or_regulatory_tests: Optional[bool] = None,
+    diplomatic_or_defense_need: Optional[bool] = None,
+    only_licensee_can_practice: Optional[bool] = None,
+    inventor_info_unavailable: Optional[bool] = None,
+    revenue_insufficient_for_period: Optional[bool] = None,
+    has_commercialization_record_or_effort: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """국유특허 전용실시계약의 갱신 가능성을 고시 제10조(발명진흥법 제10조의2)에 따라 검토합니다.
+
+    확인하지 못한 사유는 비워 두십시오. false는 '해당하지 않음을 확인했다'는 뜻으로 씁니다.
 
     Args:
         cumulative_commercial_revenue_krw: 누적 사업화수익 (원)
@@ -454,7 +511,8 @@ def evaluate_exclusive_renewal(
         only_licensee_can_practice: 전용실시권자의 기술·설비가 아니면 실시하기 어려운지 (제4호)
         inventor_info_unavailable: 발명자 이직·퇴직으로 관련 정보를 다른 자에게 제공할 수 없는지 (제5호)
         revenue_insufficient_for_period: 사업화수익이 전용실시기간에 비해 부족하다고 인정되는지 (제2항)
-        has_commercialization_record_or_effort: 사업화 실적이 있거나 사업화 노력을 계속했는지 (제3항 전제 요건)
+        has_commercialization_record_or_effort: 사업화 실적이 있거나 사업화 노력을 계속했는지 (제3항 전제 요건).
+            모르면 비워 두십시오 — 갱신 사유가 있어도 '판단보류'로 답합니다
     """
     if cumulative_commercial_revenue_krw < 0 or cumulative_investment_krw < 0:
         raise ValueError("수익과 투자 비용은 0 이상이어야 합니다.")
@@ -478,18 +536,44 @@ def evaluate_exclusive_renewal(
         grounds[0] += f" — 수익 {cumulative_commercial_revenue_krw:,}원 < 투자 {cumulative_investment_krw:,}원"
 
     on_time = expiry_days_remaining >= deadline
-    if not has_commercialization_record_or_effort:
-        assessment = "갱신 불가 — 사업화 실적이나 계속된 사업화 노력이 있어야 합니다 (제10조 제3항)"
+    missing: List[str] = []
+    unchecked = [k for k, met in checks.items() if met is None]
+    if revenue_insufficient_for_period is None:
+        unchecked.append("revenue_insufficient_for_period")
+    effort_unknown = has_commercialization_record_or_effort is None
+    if has_commercialization_record_or_effort is False:
+        decision, assessment = "부적격", "갱신 불가 — 사업화 실적이나 계속된 사업화 노력이 있어야 합니다 (제10조 제3항)"
     elif not on_time:
-        assessment = "신청 기한 경과 (제10조 제4항)"
+        decision, assessment = "부적격", "신청 기한 경과 (제10조 제4항)"
+    elif not grounds and not revenue_insufficient_for_period and unchecked:
+        missing += unchecked + (["has_commercialization_record_or_effort"] if effort_unknown else [])
+        decision = "판단보류"
+        assessment = "수익이 투자 비용 이상이라 제1호 사유는 없음 — 확인하지 않은 나머지 사유가 하나라도 해당하는지 확인해야 결론을 낼 수 있음"
+    elif not grounds and not revenue_insufficient_for_period:
+        decision, assessment = "부적격", "갱신 사유 없음 (제10조 제1항 각 호에 해당하지 않음)"
+    elif effort_unknown:
+        missing.append("has_commercialization_record_or_effort")
+        decision = "판단보류"
+        assessment = "갱신 사유는 있으나 사업화 실적·계속된 사업화 노력 여부(제10조 제3항 전제 요건)를 확인해야 결론을 낼 수 있음"
     elif grounds:
-        assessment = "갱신 사유 충족 (제10조 제1항)"
-    elif revenue_insufficient_for_period:
-        assessment = "제1항 사유는 없으나 사업화수익이 기간에 비해 부족 — 발명기관·수탁기관 협의 후 갱신 허락 가능 (제10조 제2항)"
+        decision, assessment = "적격", "갱신 사유 충족 (제10조 제1항)"
     else:
-        assessment = "갱신 사유 없음 (제10조 제1항 각 호에 해당하지 않음)"
+        decision = "조건부"
+        assessment = "제1항 사유는 없으나 사업화수익이 기간에 비해 부족 — 발명기관·수탁기관 협의 후 갱신 허락 가능 (제10조 제2항)"
 
-    return {
+    conclusion = {
+        "적격": f"갱신을 신청할 수 있습니다. 사유: {'; '.join(grounds)}. 만료 {deadline}일 전까지 신청하십시오.",
+        "조건부": "고시 제10조 제1항 사유는 없지만 사업화수익이 전용실시기간에 비해 부족하므로, 발명기관·수탁기관과 협의하면 갱신을 허락받을 수 있습니다 (같은 조 제2항).",
+        "부적격": f"갱신할 수 없습니다. 사유: {assessment.removeprefix('갱신 불가 — ')}.",
+        "판단보류": (
+            "갱신 사유는 있지만, 사업화 실적이 있거나 사업화 노력을 계속했는지 확인해야 판단할 수 있습니다 (고시 제10조 제3항)."
+            if grounds or revenue_insufficient_for_period
+            else "수익이 투자 비용 이상이라 투자비 미회수 사유는 없습니다. 후속연구, 외교·국방, 대체 곤란, 발명자 정보, 수익 부족 가운데 해당하는 사유가 있는지 확인해야 합니다 (고시 제10조 제1항·제2항)."
+        ),
+    }[decision]
+    return lead({
+        "decision": decision,
+        **({"missing_fields": missing} if missing else {}),
         "assessment": assessment,
         "regulatory_basis": f"{art['exclusive_renewal']} (전용실시계약의 갱신)",
         "verified_renewal_grounds": grounds,
@@ -505,4 +589,4 @@ def evaluate_exclusive_renewal(
             "최소실시료·전용실시기간 등은 협의하여 기존 계약과 달리 정할 수 있음 (제10조 제5항)"
         ),
         "legal_audit_basis": pm.audit_block("갱신"),
-    }
+    }, conclusion)

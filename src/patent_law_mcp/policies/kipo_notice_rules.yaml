@@ -62,7 +62,7 @@ articles:
   invention_report_documents: "시행규칙 제2조"
   succession_considerations: "시행규칙 제3조"
   registration_request: "시행규칙 제4조"
-  applicant_name_annotation: "고시 제26조 (영 제7조 제1항)"
+  applicant_name_annotation: "고시 제26조 (규정 제7조 제1항)"
   compensation_reduction: "고시 제11조 제1항 (별표 1 보상금등의 감액기준)"
   trial_procedure: "고시 제21조·제22조"
   litigation_procedure: "고시 제23조·제24조"
@@ -166,7 +166,7 @@ disposal_procedure:
   private_contract_documents:           # 시행규칙 제8조 (별지 제4호서식 수의계약신청서 첨부)
     - "해당 국유특허권의 실시에 관한 사업계획서 (사업계획 개요, 시설 규모, 수량과 금액을 적은 연도별 생산 및 판매 계획)"
     - "매수대금 또는 실시료에 대한 견적서"
-    - "무상실시 사유서 (영 제10조 제2항 제1호·제2호에 따라 무상으로 실시하려는 경우만)"
+    - "무상실시 사유서 (규정 제10조 제2항 제1호·제2호에 따라 무상으로 실시하려는 경우만)"
   contract_required_items:              # 시행규칙 제9조 제2항
     - "처분하려는 국가직무발명특허권등의 표시"
     - "전용실시권·통상실시권의 경우 그 실시권의 범위"

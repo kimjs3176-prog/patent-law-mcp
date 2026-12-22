@@ -163,8 +163,8 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
     await step(s, "미활용 특허 무상실시", "evaluate_unutilized_free_license", {"registration_years_elapsed": 4, "applicant_scale": "sme", "has_prior_license": False, "has_joint_patentee": False},
                lambda e, d: ok(not e and d["eligible_for_free_license"] and "2%로" in d["subsequent_terms"]["sme_preferential_rate"], str(d)[:120]))
     await step(s, "전용실시 갱신 (제5호 사유)", "evaluate_exclusive_renewal",
-               {"cumulative_commercial_revenue_krw": 10, "cumulative_investment_krw": 5, "expiry_days_remaining": 40, "inventor_info_unavailable": True},
-               lambda e, d: ok(not e and d["assessment"].startswith("갱신 사유 충족"), d.get("assessment", "")))
+               {"cumulative_commercial_revenue_krw": 10, "cumulative_investment_krw": 5, "expiry_days_remaining": 40, "inventor_info_unavailable": True, "has_commercialization_record_or_effort": True},
+               lambda e, d: ok(not e and d["decision"] == "적격" and d["assessment"].startswith("갱신 사유 충족"), d.get("assessment", "")))
     await step(s, "정책 기준값 조회", "get_policy_table", {},
                lambda e, d: ok(not e and d["metadata"]["notice_id"] == "지식재산처고시 제2025-4호", str(d)[:80]))
 
@@ -238,7 +238,7 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
                {"contract_income_krw": 10_000_000, "inventor_shares": [{"name": "A", "share_rate": 1.0}], "profile": "public_research", "payout_ratio": 0.6},
                lambda e, d: ok(not e and d["total_compensation_krw"] == 6_000_000, str(d)[:120]))
     await step(s, "민간 기업 신고 (예약승계)", "process_invention_disclosure",
-               {"title": "센서", "inventor_names": ["A"], "profile": "private_company"},
+               {"title": "센서", "inventor_names": ["A"], "profile": "private_company", "has_advance_succession_rule": True},
                lambda e, d: ok(not e and "발명 완성 때부터 사용자에게 승계됩니다" in d["succession_rule"], str(d)[:120]))
     # 11. 국가직무발명특허권 업무 흐름 (신고 → 등록보상 → 처분 방식 → 실시료 → 수탁기관 → 분쟁)
     s = "11. 국가직무발명 업무"
@@ -265,7 +265,7 @@ async def run_steps(session: ClientSession, offline: bool, remote: bool = False)
                lambda e, d: ok(not e and any("30일 이내" in x for x in d["steps"]), str(d)[:160]))
     await step(s, "보유 특허 연차료 일괄", "check_portfolio_annuities",
                {"as_of": "2026-11-22", "patents": [
-                   {"patent_id": "A", "registration_date": "2023-08-01", "application_date": "2021-01-01"},
+                   {"patent_id": "A", "registration_date": "2023-08-01", "application_date": "2021-01-01", "paid_through_year": 3},
                    {"patent_id": "B", "registration_date": "2024-06-01", "application_date": "2022-01-01"}]},
                lambda e, d: ok(not e and d["patents"][0]["patent_id"] == "A" and d["patents"][0]["category"] == "추가납부기간", str(d)[:160]))
 

@@ -9,6 +9,8 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Sequence
 
 from pydantic import Field
 
+from patent_law_mcp.answer import lead
+
 from patent_law_mcp.policies.policy_manager import ProfileName, policy_for
 
 LicenseType = Literal["non_exclusive", "exclusive"]
@@ -20,6 +22,11 @@ def require_choice(value: str, allowed: Sequence[str], name: str) -> str:
     if value not in allowed:
         raise ValueError(f"{name}은(는) {', '.join(allowed)} 중 하나여야 합니다 (입력: {value!r}).")
     return value
+
+
+def _pct(rate: float) -> str:
+    """요율을 계산에 쓴 값 그대로 보여 준다 (0.999%를 '1.00%'로 반올림해 표시하지 않음)."""
+    return f"{rate * 100:.4f}".rstrip("0").rstrip(".") + "%"
 
 
 def design_licensing_terms(
@@ -71,7 +78,7 @@ def design_licensing_terms(
             f"{royalty_rule['base_rate']:.0%} (2~4% 조정 가능). 정밀 산정은 calculate_royalty_estimate를 쓰십시오"
         )
         running_text = (
-            f"공장도가격 × 점유율 {share_rate:g} × 기본율 {royalty_rule['base_rate']:.0%} = 공장도가격의 {running_rate * 100:.2f}%"
+            f"공장도가격 × 점유율 {share_rate:g} × 기본율 {royalty_rule['base_rate']:.0%} = 공장도가격의 {_pct(running_rate)}"
             if share_rate is not None
             else f"공장도가격 × 점유율 × 기본율 {royalty_rule['base_rate']:.0%} (점유율 미입력 — share_rate를 주면 요율 계산)"
         )
@@ -80,10 +87,10 @@ def design_licensing_terms(
         lump_sum = rate["lump_sum"] * (practice["exclusive_lump_sum_multiplier"] if is_exclusive else 1)
         running_rate = rate["running_rate"] * (practice["exclusive_running_multiplier"] if is_exclusive else 1)
         rate_basis = f"{rate['description']} — 기관 내부 참고 요율이며 법정 요율이 아닙니다"
-        running_text = f"실시 제품 순매출액의 {running_rate * 100:.2f}%"
+        running_text = f"실시 제품 순매출액의 {_pct(running_rate)}"
 
     financial: Dict[str, Any] = {
-        "lump_sum_fee_krw": int(lump_sum),
+        "lump_sum_fee_krw": int(round(lump_sum)),  # 2.3배 등 부동소수 곱의 절사 오차(6,899,999원) 방지
         "lump_sum_payment": f"계약 체결일부터 {deadline}일 이내 납부" if national and is_exclusive else "계약서에서 납부 기한 지정",
         "running_royalty_rate": running_text,
         "rate_basis": rate_basis,
@@ -96,9 +103,9 @@ def design_licensing_terms(
     if expected_sales_annual is not None and (not national or share_rate is not None):
         financial["estimated_annual_running_royalty_krw"] = int(round(expected_sales_annual * running_rate))
         financial["estimate_basis"] = (
-            f"예상 연매출(공장도가격 기준) {expected_sales_annual:,}원 × {running_rate * 100:.2f}%"
+            f"예상 연매출(공장도가격 기준) {expected_sales_annual:,}원 × {_pct(running_rate)}"
             if national
-            else f"예상 연매출 {expected_sales_annual:,}원 × {running_rate * 100:.2f}%"
+            else f"예상 연매출 {expected_sales_annual:,}원 × {_pct(running_rate)}"
         )
     elif expected_sales_annual is not None:
         financial["estimate_basis"] = "국유특허는 점유율(share_rate)이 있어야 실시료를 추정합니다 (시행규칙 제11조 제3항 제3호)."
@@ -160,7 +167,24 @@ def design_licensing_terms(
                 f"계약기간 {contract_period_years}년은 {max_years}년 상한을 넘습니다 ({art['contract_term']}). "
                 f"준비기간 1년 이상 또는 존속기간 4년 내 만료 사유가 없으면 {max_years}년 이내로 정하십시오 — plan_national_disposal로 상한일 확인"
             )
-    return {
+    elif not lump_sum and not running_rate:
+        warnings.append(
+            f"'{company_scale}' 참고 요율이 0원·0%로 설정되어 있어 무상 실시로 설계됩니다. 국유특허의 무상 처분 사유(국가 규정)는 "
+            f"이 프로파일({pm.profile})에 적용되지 않으므로, 기관·사내 기준 요율을 정책 파일에 입력하거나 무상 근거를 따로 확인하십시오."
+        )
+    kind = "전용실시" if is_exclusive else "통상실시"
+    estimate = financial.get("estimated_annual_running_royalty_krw")
+    conclusion = f"{kind} {contract_period_years}년 조건 초안입니다. {'최소실시료' if national else '정액'} {financial['lump_sum_fee_krw']:,}원"
+    if national and not is_exclusive:
+        conclusion = f"{kind} {contract_period_years}년 조건 초안입니다. 정액 기술료 없음"
+    conclusion += f", 경상 기술료는 {running_text.split(' (점유율 미입력')[0]}입니다." + (f" 연간 약 {estimate:,}원으로 추정됩니다." if estimate is not None else "")
+    if warnings:
+        conclusion += f" 먼저 확인할 점: {warnings[0]}"
+    assumptions = [
+        "점유율을 받지 못해 요율과 금액을 확정하지 못했습니다. share_rate를 주면 계산합니다." if national and share_rate is None else None,
+        "예상 매출을 받지 못해 연간 기술료를 추정하지 않았습니다." if expected_sales_annual is None else None,
+    ]
+    return lead({
         "patent_id": patent_id,
         "license_structure": {
             "type": "전용실시권 (Exclusive License)" if is_exclusive else "통상실시권 (Non-exclusive License)",
@@ -173,18 +197,44 @@ def design_licensing_terms(
         "mandatory_practice_clauses": clauses,
         **({"warnings": warnings} if warnings else {}),
         "legal_audit_basis": pm.audit_block("예정가격 산식") if national else pm.audit_block("요율"),
-    } | ({"contract_term_rule": f"계약기간 {pm.section('disposal_procedure')['max_contract_years']}년 이내 (준비기간 1년 이상·존속기간 4년 내 만료 시 연장 가능, {art['contract_term']}) — plan_national_disposal로 상한일 계산"} if national else {})
+    }, conclusion, assumptions) | ({"contract_term_rule": f"계약기간 {pm.section('disposal_procedure')['max_contract_years']}년 이내 (준비기간 1년 이상·존속기간 4년 내 만료 시 연장 가능, {art['contract_term']}) — plan_national_disposal로 상한일 계산"} if national else {})
 
 
 # ---------------------------------------------------------------- 계약서 검토
-_AMOUNT_RE = re.compile(r"(\d[\d,]*)\s*(억|천만|백만|만)?\s*원")
-_UNIT = {None: 1, "만": 10_000, "백만": 1_000_000, "천만": 10_000_000, "억": 100_000_000}
-_DAYS_RE = re.compile(r"(\d+)\s*일\s*(?:이내|안에|까지)")
+# "1억 2백만원", "10,000,000원", "1천만 원" — 앞이 숫자·쉼표면 시작하지 않아 긴 숫자열에서도 선형 시간
+_AMOUNT_RE = re.compile(r"(?<![\d,])((?:\d[\d,]{0,20}\s*(?:억|천만|백만|십만|만|천)\s*){0,4}\d?[\d,]{0,20})\s*원")
+_AMOUNT_PART_RE = re.compile(r"(\d[\d,]*)\s*(억|천만|백만|십만|만|천)?")
+_UNIT = {None: 1, "천": 1_000, "만": 10_000, "십만": 100_000, "백만": 1_000_000, "천만": 10_000_000, "억": 100_000_000}
+_DAYS_RE = re.compile(r"(?<!\d)(\d{1,4})\s*일\s*(?:이내|안에|까지)")
+# 부정 어미: "할 수 없다", "할 수는 없다", "하지는 못한다", "하지 아니한다"
+_CANNOT = r"수\s*(?:는|도)?\s*없"
+_NOT = r"(?:는|도)?\s*(?:아니|않|못)"
 
 
 def _sentences(text: str) -> List[str]:
-    parts = re.split(r"(?<=[.。])\s+|\n+|(?=[①②③④⑤⑥⑦⑧⑨⑩])", text)
+    # "2027. 1. 1." 같은 날짜의 마침표에서는 나누지 않는다
+    parts = re.split(r"(?<=[.。])(?!(?<=\d\.)\s*\d)\s+|\n+|(?=[①②③④⑤⑥⑦⑧⑨⑩])", text)
     return [re.sub(r"\s+", " ", p).strip() for p in parts if p and p.strip()]
+
+
+def _clauses(sentence: str) -> List[str]:
+    """한 문장을 '…으나', '…하되', '…며', 쉼표에서 나눕니다 (허용 절과 금지 절을 따로 보기 위함)."""
+    return [c for c in re.split(r"(?<=으나|지만|으며|하며|하되|되며|이나)\s+|,\s*|;\s*", sentence) if c.strip()]
+
+
+def _durations_months(sentence: str, suffix: str = "") -> List[int]:
+    """'3년', '3년 6개월', '36개월'을 개월 수로 바꿉니다. 4자리 연도·'2026년 1월' 같은 날짜는 제외합니다."""
+    out = []
+    pat = r"(?<![\d.])(?:(\d{1,2})\s*년(?!\s*\d{1,2}\s*월(?!\s*이내))(?:\s*(\d{1,2})\s*개월)?|(\d{1,3})\s*개월)" + suffix
+    for m in re.finditer(pat, sentence):
+        y, ym, mo = m.groups()
+        out.append(int(y) * 12 + int(ym or 0) if y else int(mo))
+    return out
+
+
+def _fmt_months(months: int) -> str:
+    y, m = divmod(months, 12)
+    return f"{y}년" + (f" {m}개월" if m else "") if y else f"{m}개월"
 
 
 def _hits(sentences: List[str], pattern: str) -> List[str]:
@@ -198,12 +248,27 @@ def _item(item: str, status: str, comment: str, evidence: Optional[str] = None) 
     return out
 
 
+def _parse_krw(expr: str) -> Optional[int]:
+    total = 0
+    for num, unit in _AMOUNT_PART_RE.findall(expr):
+        digits = num.replace(",", "")
+        if not digits:
+            continue
+        total += int(digits) * _UNIT[unit or None]
+    return total or None
+
+
 def _amounts(sentence: str) -> List[int]:
-    return [int(m.group(1).replace(",", "")) * _UNIT[m.group(2)] for m in _AMOUNT_RE.finditer(sentence)]
+    return [a for m in _AMOUNT_RE.finditer(sentence) if (a := _parse_krw(m.group(1)))]
+
+
+def _durations_days(sentence: str) -> List[int]:
+    """'30일 이내'처럼 기간으로 쓴 일수만 돌려줍니다 ('3월 31일까지' 같은 날짜는 제외)."""
+    return [int(m.group(1)) for m in _DAYS_RE.finditer(sentence) if not re.search(r"월\s*$", sentence[: m.start()])]
 
 
 def review_licensing_contract(
-    contract_text: str,
+    contract_text: Annotated[str, Field(min_length=1, max_length=200_000)],
     license_type: LicenseType = "exclusive",
     profile: Optional[ProfileName] = None,
 ) -> Dict[str, Any]:
@@ -232,16 +297,17 @@ def review_licensing_contract(
         hits = _hits(sents, r"최소\s*실시료|선급\s*(?:기술료|실시료)|계약금")
         if not hits:
             checklist.append(_item(name, "WARNING", "최소실시료 조항이 없습니다."))
-        elif any(re.search(r"면제|감면|납부하지\s*(?:아니|않)|받지\s*(?:아니|않)", s) for s in hits):
+        elif any(re.search(r"면제|감면|(?:납부|부과|징수|받)지\s*" + _NOT, s) for s in hits):
             checklist.append(_item(name, "REVIEW", "최소실시료를 면제·감면하는 문구가 있습니다.", hits[0]))
         else:
-            amounts = [a for s in hits for a in _amounts(s)]
-            days = [int(d) for s in hits for d in _DAYS_RE.findall(s)]
+            # 최소실시료 문장에 처음 나오는 금액·기간을 그 조항의 값으로 본다 (연체료 등 다른 금액과 섞지 않음)
+            amounts = next((a for s in hits if (a := _amounts(s))), [])
+            days = next((d for s in hits if (d := _durations_days(s))), [])
             problems = []
-            if amounts and max(amounts) < min_royalty:
-                problems.append(f"기재 금액 {max(amounts):,}원이 기준 {min_royalty:,}원보다 적습니다.")
-            if days and min(days) > deadline:
-                problems.append(f"납부 기한 {min(days)}일이 기준 {deadline}일보다 깁니다.")
+            if amounts and amounts[0] < min_royalty:
+                problems.append(f"기재 금액 {amounts[0]:,}원이 기준 {min_royalty:,}원보다 적습니다.")
+            if days and days[0] > deadline:
+                problems.append(f"납부 기한 {days[0]}일이 기준 {deadline}일보다 깁니다.")
             if problems:
                 checklist.append(_item(name, "FAIL", " ".join(problems), hits[0]))
             elif not amounts or not days:
@@ -254,12 +320,16 @@ def review_licensing_contract(
     hits = [s for s in hits if "해지" in s]
     if not hits:
         checklist.append(_item(name, "WARNING", "불실시를 이유로 한 해지 조항이 없습니다."))
-    elif any(re.search(r"해지할\s*수\s*없|해지하지\s*(?:아니|않|못)|해지(?:는|를|권은?)?\s*(?:인정되지|인정하지|허용되지|행사할\s*수\s*없)", s) for s in hits):
+    elif any(re.search(
+        r"해지할\s*" + _CANNOT + r"|해지하지\s*" + _NOT
+        + r"|해지(?:는|를|권은?)?\s*(?:할\s*" + _CANNOT + r"|인정되지|인정하지|허용되지|행사할\s*" + _CANNOT + r"|하지\s*" + _NOT + ")",
+        s,
+    ) for s in hits):
         checklist.append(_item(name, "REVIEW", "불실시해도 해지할 수 없다는 취지의 문구가 있습니다.", hits[0]))
-    elif (periods := [int(y) for s in hits for y in re.findall(r"(\d+)\s*년\s*(?:이내|안에|내에)", s)]) and max(periods) > practice["due_diligence_years"]:
+    elif (periods := [m for s in hits for m in _durations_months(s, r"\s*(?:이내|안에|내에)")]) and max(periods) > practice["due_diligence_years"] * 12:
         checklist.append(_item(
             name, "REVIEW",
-            f"착수 기한 {max(periods)}년이 기준 {practice['due_diligence_years']}년보다 깁니다.", hits[0],
+            f"착수 기한 {_fmt_months(max(periods))}이 기준 {practice['due_diligence_years']}년보다 깁니다.", hits[0],
         ))
     else:
         checklist.append(_item(name, "PASS", "불실시 해지 조항이 있습니다.", hits[0]))
@@ -268,7 +338,11 @@ def review_licensing_contract(
     hits = _hits(sents, r"매출|장부|회계|실사|열람")
     if not hits:
         checklist.append(_item(name, "WARNING", "매출 보고·장부 열람 조항이 없습니다. 사후 감사 지적 대상이 될 수 있습니다."))
-    elif any(re.search(r"의무(?:는|가|를)?\s*(?:지지|부담하지|갖지)?\s*(?:없|아니|않)|열람할\s*수\s*없|요구할\s*수\s*없|제출하지\s*(?:아니|않)|보고하지\s*(?:아니|않)", s) for s in hits):
+    elif any(re.search(
+        r"의무(?:는|가|를)?\s*(?:지지|부담하지|갖지)?\s*(?:없|아니|않)|의무(?:는|를)?\s*면제|필요(?:가|는)?\s*없|필요하지\s*" + _NOT
+        + r"|(?:열람|요구|청구)할\s*" + _CANNOT + r"|(?:제출|보고|공개)하지\s*" + _NOT,
+        s,
+    ) for s in hits):
         checklist.append(_item(name, "REVIEW", "보고·열람 의무를 배제하는 문구가 있습니다.", hits[0]))
     elif not _hits(hits, r"보고|제출|열람|실사"):
         checklist.append(_item(name, "REVIEW", "관련 단어는 있으나 보고·열람 의무 문장을 찾지 못했습니다.", hits[0]))
@@ -280,9 +354,15 @@ def review_licensing_contract(
     if not hits:
         checklist.append(_item(name, "WARNING", "재실시권·양도 제한 조항이 없습니다."))
     elif any(
-        re.search(r"자유롭게", s)
-        or (re.search(r"(?:승인|동의|허락)\s*(?:없이|(?:을|를)?\s*받지\s*(?:아니하고|않고))", s) and re.search(r"수\s*있", s) and not re.search(r"수\s*없", s))
+        re.search(r"자유롭게", c)
+        or re.search(r"(?:승인|동의|허락)(?:은|는|이|가)?\s*(?:필요(?:하지\s*(?:아니|않)|\s*없))", c)
+        or (
+            re.search(r"(?:승인|동의|허락)\s*(?:없이|(?:을|를)?\s*(?:받지|얻지)\s*(?:아니하고|않고))", c)
+            and re.search(r"수\s*있", c)
+            and not re.search(_CANNOT, c)
+        )
         for s in hits
+        for c in _clauses(s)
     ):
         checklist.append(_item(name, "REVIEW", "승인 없이 재실시·양도를 허용하는 문구가 있습니다.", hits[0]))
     elif not _hits(hits, r"승인|동의|허락|할\s*수\s*없|하지\s*못|금지|제한"):
@@ -307,27 +387,29 @@ def review_licensing_contract(
     if pm.is_national:
         max_years = pm.section("disposal_procedure")["max_contract_years"]
         name = f"계약기간 {max_years}년 이내 ({art['contract_term']})"
-        # "2026년 1월 1일" 같은 날짜의 연도는 기간이 아니다
-        years = [int(y) for s in has_term for y in re.findall(r"(?<!\d)(\d{1,2})\s*년(?!\s*\d{1,2}\s*월)", s)]
-        if not years:
-            checklist.append(_item(name, "REVIEW", "계약기간을 연 단위 숫자로 찾지 못했습니다.", has_term[0] if has_term else None))
-        elif max(years) > max_years:
+        # "2026년 1월 1일" 같은 날짜의 연도는 기간이 아니다. "3년 6개월", "36개월"은 개월로 합산
+        months = [m for s in has_term for m in _durations_months(s)]
+        if not months:
+            checklist.append(_item(name, "REVIEW", "계약기간을 연·개월 단위 숫자로 찾지 못했습니다.", has_term[0] if has_term else None))
+        elif max(months) > max_years * 12:
             checklist.append(_item(
                 name, "REVIEW",
-                f"계약기간 {max(years)}년은 {max_years}년을 넘습니다. 준비기간 1년 이상 또는 존속기간 4년 내 만료 사유가 있을 때만 연장할 수 있습니다.",
+                f"계약기간 {_fmt_months(max(months))}은 {max_years}년을 넘습니다. 준비기간 1년 이상 또는 존속기간 4년 내 만료 사유가 있을 때만 연장할 수 있습니다.",
                 has_term[0],
             ))
         else:
-            checklist.append(_item(name, "PASS", f"계약기간 {max(years)}년.", has_term[0]))
+            checklist.append(_item(name, "PASS", f"계약기간 {_fmt_months(max(months))}.", has_term[0]))
 
     if is_exclusive:
         name = f"전용실시권 등록 ({art['exclusive_license_registration']})"
-        hits = _hits(sents, r"실시권\S*\s*(?:의\s*)?(?:설정\s*)?등록|설정\s*등록|등록\s*(?:비용|절차|신청|수수료|의무)")
-        checklist.append(
-            _item(name, "PASS", "등록 관련 조항이 있습니다.", hits[0])
-            if hits
-            else _item(name, "WARNING", "전용실시권 등록 및 비용 부담 조항이 없습니다 (등록해야 효력 발생).")
-        )
+        # 실시권(또는 특허원부)과 등록이 같은 문장에 있어야 실시권 등록 조항으로 본다 ("등록 비용(연차료)"는 아님)
+        hits = [s for s in _hits(sents, r"등록") if re.search(r"실시권|원부", s)]
+        if not hits:
+            checklist.append(_item(name, "WARNING", "전용실시권 등록 및 비용 부담 조항이 없습니다 (등록해야 효력 발생)."))
+        elif any(re.search(r"등록(?:을|은|는)?\s*(?:하지\s*" + _NOT + r"|할\s*" + _CANNOT + r"|요하지\s*" + _NOT + r")|등록하지\s*" + _NOT + r"|등록할\s*의무(?:는|가)?\s*없", s) for s in hits):
+            checklist.append(_item(name, "REVIEW", "전용실시권을 등록하지 않는다는 취지의 문구가 있습니다 (등록해야 효력 발생).", hits[0]))
+        else:
+            checklist.append(_item(name, "PASS", "등록 관련 조항이 있습니다.", hits[0]))
 
     statuses = {c["status"] for c in checklist}
     if "FAIL" in statuses:
@@ -339,10 +421,20 @@ def review_licensing_contract(
     else:
         summary = "자동 점검 항목 이상 없음 (최종 법무 검토 필요)"
 
-    return {
+    order = {"FAIL": 0, "WARNING": 1, "REVIEW": 2}
+    problems = sorted((c for c in checklist if c["status"] in order), key=lambda c: order[c["status"]])
+    action = {"FAIL": "수정", "WARNING": "조항 추가", "REVIEW": "문구 확인"}
+    if problems:
+        conclusion = f"{len(checklist)}개 항목 중 {len(problems)}개를 손봐야 합니다: " + "; ".join(
+            f"{re.sub(r' *[(].*', '', c['item'])}({action[c['status']]})" for c in problems
+        ) + "."
+    else:
+        conclusion = f"자동 점검 {len(checklist)}개 항목에서 문제를 찾지 못했습니다. 최종 판단은 법무 검토로 하십시오."
+    return lead({
         "license_type": license_type,
         "compliance_summary": summary,
+        "priority_actions": [f"[{action[c['status']]}] {c['item']} — {c['comment']}" for c in problems],
         "checklist": checklist,
         "limitations": "문장 단위 키워드 점검입니다. 조항 간 관계·예외 조항·별지 내용은 판단하지 못합니다.",
         "legal_audit_basis": pm.audit_block("계약서"),
-    }
+    }, conclusion)

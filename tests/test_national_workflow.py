@@ -52,7 +52,7 @@ def test_sale_price_falls_back_to_comparables():
     assert "제1항 제2호" in r["basis"] and "경쟁입찰" in r["procedure"]
 
 
-# ---------------------------------------------------------------- 등록보상금 (영 제16조)
+# ---------------------------------------------------------------- 등록보상금 (규정 제16조)
 def test_registration_compensation_split_and_once_only():
     r = calculate_registration_compensation("patent", [{"name": "A", "share_rate": 0.6}, {"name": "B", "share_rate": 0.4}])
     assert r["total_compensation_krw"] == 500_000
@@ -62,7 +62,7 @@ def test_registration_compensation_split_and_once_only():
     assert again["payable"] is False and "한 번만" in again["reason"]
 
 
-# ---------------------------------------------------------------- 처분 방식 (영 제10조·제11조, 시행규칙 제6조~제9조)
+# ---------------------------------------------------------------- 처분 방식 (규정 제10조·제11조, 시행규칙 제6조~제9조)
 def test_non_exclusive_is_private_contract_with_documents():
     r = plan_national_disposal("non_exclusive", applicant_type="individual")
     assert r["method"].startswith("수의계약") and r["bid_notice"] is None
@@ -140,7 +140,7 @@ def test_portfolio_annuities_sorted_by_risk():
         [
             {"patent_id": "OK", "registration_date": date(2024, 6, 1), "application_date": date(2022, 1, 1)},
             {"patent_id": "SOON", "registration_date": date(2023, 12, 20), "application_date": date(2021, 1, 1)},
-            {"patent_id": "LATE", "registration_date": date(2023, 8, 1), "application_date": date(2021, 1, 1)},
+            {"patent_id": "LATE", "registration_date": date(2023, 8, 1), "application_date": date(2021, 1, 1), "paid_through_year": 3},
         ],
         as_of=date(2026, 11, 22),
     )
@@ -175,7 +175,7 @@ def test_disposal_compensation_reduction_national_only():
 def test_free_disposal_has_no_quote_or_compensation():
     r = plan_national_disposal("non_exclusive", free_ground=1)
     assert not any("견적서" in d for d in r["documents_from_applicant"])
-    assert any("처분보상금(영 제17조)은 없음" in s for s in r["procedure_steps"])
+    assert any("처분보상금(규정 제17조)은 없음" in s for s in r["procedure_steps"])
     assert r["legal_audit_basis"]["unverified_items"] == []
 
 
@@ -238,7 +238,7 @@ def test_expired_patent_category_and_disclosure_deadline():
     )
     assert r["patents"][0]["category"] == "존속기간 만료"
     d = process_invention_disclosure("발명", ["A"], profile="national")
-    assert "4개월 이내" in d["succession_rule"] and "영 제6조 제1항" in d["succession_rule"]
+    assert "4개월 이내" in d["succession_rule"] and "규정 제6조 제1항" in d["succession_rule"]
 
 
 def test_disposal_comp_flags_regulation_floor():

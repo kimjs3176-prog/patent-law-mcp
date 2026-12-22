@@ -17,28 +17,48 @@ USER_AGENT = "Mozilla/5.0 (compatible; patent-law-mcp/0.3; +https://github.com/k
 
 
 class BudgetExceeded(httpx.TimeoutException):
-    """원격 요청 처리 시간 예산이 떨어져 외부 조회를 시작하지 않음 (일시적 오류가 아니므로 재시도하지 않음)."""
+    """원격 요청 처리 시간 예산이 떨어져 외부 조회를 시작·계속하지 않음 (시간 초과로 보아 '확인 불가'로 처리)."""
 
 
-def _clamp_timeout(kwargs: dict) -> None:
+DEFAULT_TIMEOUT = 20.0
+
+
+def _clamp_timeout(kwargs: dict) -> float:
+    """요청 전체에 쓸 수 있는 시간(초)을 돌려주고, 단계별 timeout도 그 안으로 줄입니다."""
+    total = float(kwargs.get("timeout") or DEFAULT_TIMEOUT)
     left = remaining_budget()
-    if left is None:
-        return
-    if left < 2:
-        raise BudgetExceeded("요청 처리 시간 한도에 가까워 외부 조회를 생략했습니다", request=None)
-    kwargs["timeout"] = min(float(kwargs.get("timeout") or left), left - 1)
+    if left is not None:
+        if left < 2:
+            raise BudgetExceeded("요청 처리 시간 한도에 가까워 외부 조회를 생략했습니다", request=None)
+        total = min(total, left - 1)
+    kwargs["timeout"] = total
+    return total
+
+
+def _send(method: str, url: str, kwargs: dict) -> httpx.Response:
+    """본문을 조각 단위로 읽으면서 전체 경과 시간을 확인합니다.
+
+    httpx의 timeout은 연결·읽기 단계마다 따로 적용되어, 조금씩 흘려보내는 응답은 한도를 넘겨도 끊기지 않는다.
+    """
+    total = _clamp_timeout(kwargs)
+    deadline = time.monotonic() + total
+    headers = {"User-Agent": USER_AGENT, **(kwargs.pop("headers", None) or {})}
+    with httpx.stream(method, url, headers=headers, **kwargs) as r:
+        chunks = []
+        for chunk in r.iter_bytes():
+            chunks.append(chunk)
+            if time.monotonic() > deadline:
+                raise BudgetExceeded(f"응답이 {total:.0f}초 안에 끝나지 않았습니다", request=r.request)
+        r._content = b"".join(chunks)  # noqa: SLF001 — 읽은 본문을 일반 Response처럼 쓰게 한다
+    return r
 
 
 def http_get(url: str, **kwargs: Any) -> httpx.Response:
-    _clamp_timeout(kwargs)
-    headers = {"User-Agent": USER_AGENT, **(kwargs.pop("headers", None) or {})}
-    return httpx.get(url, headers=headers, **kwargs)
+    return _send("GET", url, kwargs)
 
 
 def http_post(url: str, **kwargs: Any) -> httpx.Response:
-    _clamp_timeout(kwargs)
-    headers = {"User-Agent": USER_AGENT, **(kwargs.pop("headers", None) or {})}
-    return httpx.post(url, headers=headers, **kwargs)
+    return _send("POST", url, kwargs)
 
 
 RETRY_DELAYS = (1.0, 3.0)  # 일시적 오류 시 재시도 간격(초) — 시도는 최대 len+1회
@@ -47,8 +67,6 @@ TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 
 def is_transient(exc: BaseException) -> bool:
     """연결 끊김·시간 초과·일시적 응답 오류(429·5xx)만 재시도 대상으로 봅니다."""
-    if isinstance(exc, BudgetExceeded):
-        return False
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in TRANSIENT_STATUS
     return isinstance(exc, httpx.TransportError)
