@@ -1083,3 +1083,15 @@ def test_keyword_presence(keyword, spec, state):
 def test_note_style_clauses_are_not_headings():
     items = _contract_items("불실시 시 계약 해지 가능\n매 분기 매출 보고")
     assert items["불실시 해지특약"]["status"] == items["매출 보고 및 장부 열람권"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize("claim,spec,result", [
+    ("상기 펀칭 단계는 50~80℃에서 수행되는", "펀칭은 60℃에서 한다", "범위 안"),
+    ("상기 펀칭 단계는 50~80℃에서 수행되는", "90℃에서 펀칭한다", "범위 밖"),
+    ("상기 펀칭 단계는 50~80℃에서 수행되는", "건조 온도는 90℃이다", "제품 수치 미확인"),
+    ("60~70℃에서 건조하는 단계", "건조 온도는 65℃이다", "범위 안"),
+])
+def test_process_named_before_the_value(claim, spec, result):
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    assert [r["result"] for r in compare_limits(claim, spec)] == [result]

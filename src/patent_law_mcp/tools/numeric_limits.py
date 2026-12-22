@@ -163,6 +163,12 @@ def _subject_of(text: str, m: "re.Match[str]", kind: str) -> Dict[str, Any]:
     target = _target(text, *m.span())
     if re.search(r"(?:하여|하고|한|된|되어|시켜|에서|으로)$", target):
         target = ""
+    processes = _processes(text, m.end()) if kind in _PROCESS_KINDS else []
+    if kind in _PROCESS_KINDS and not processes:  # '펀칭 단계는 50~80℃에서 수행', '건조 온도는 60℃'
+        lead_in = re.search(
+            rf"({_PROCESS.pattern})\s*(?:단계|공정)?\s*(?:온도|시간|압력|속도|pH)?\s*(?:은|는)\s*(?:약\s*)?(?:pH\s*)?$", text[max(0, m.start() - 30):m.start()]
+        )
+        processes = [re.sub(r"\s", "", lead_in.group(1))] if lead_in else []
     dimension = ""
     if kind == "pH":  # 발효액의 pH와 세척수의 pH는 비교하지 않는다
         after = re.match(rf"\s*(?:이상|이하|초과|미만)?의\s*({_WORD})", text[m.end():m.end() + 40])
@@ -172,7 +178,7 @@ def _subject_of(text: str, m: "re.Match[str]", kind: str) -> Dict[str, Any]:
     if kind == "길이":
         owner, dimension = _dimension(text, *m.span())
         target = owner if dimension else target
-    return {"target": target, "dimension": dimension, "processes": _processes(text, m.end()) if kind in _PROCESS_KINDS else []}
+    return {"target": target, "dimension": dimension, "processes": processes}
 
 
 @lru_cache(maxsize=8)
