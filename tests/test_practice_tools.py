@@ -109,7 +109,11 @@ def test_free_license_not_eligible_before_threshold():
 def test_renewal_five_grounds_and_conditions():
     # 고시 제10조 제1항 각 호 5개 사유, 제2항 협의 허락, 제3항 사업화 실적 요건, 제4항 30일 전 신청
     assert len(evaluate_exclusive_renewal(10, 5, 45)["all_grounds"]) == 5
-    assert evaluate_exclusive_renewal(10, 5, 45)["assessment"].startswith("갱신 사유 없음")
+    none_apply = dict(followup_research_or_regulatory_tests=False, diplomatic_or_defense_need=False, only_licensee_can_practice=False,
+                      inventor_info_unavailable=False, revenue_insufficient_for_period=False)
+    assert evaluate_exclusive_renewal(10, 5, 45, **none_apply)["assessment"].startswith("갱신 사유 없음")
+    # 확인하지 않은 사유가 있으면 '사유 없음'으로 단정하지 않는다
+    assert evaluate_exclusive_renewal(10, 5, 45)["decision"] == "판단보류"
     r = evaluate_exclusive_renewal(10, 5, 45, inventor_info_unavailable=True, has_commercialization_record_or_effort=True)
     assert r["assessment"].startswith("갱신 사유 충족") and r["verified_renewal_grounds"][0].startswith("5.")
     assert r["decision"] == "적격"

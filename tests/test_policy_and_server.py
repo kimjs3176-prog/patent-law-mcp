@@ -128,7 +128,7 @@ def test_non_national_contract_has_no_minimum_royalty_or_bidding():
 
 def test_institution_disclosure_follows_amended_succession_rule():
     # 발명진흥법 제13조(2024.2.6. 개정): 예약승계 규정이 있으면 자동 승계, 승계하지 않을 때만 4개월 내 통지
-    auto = process_invention_disclosure("발명", ["A"], profile="private_company")
+    auto = process_invention_disclosure("발명", ["A"], profile="private_company", has_advance_succession_rule=True)
     assert "발명 완성 때부터 사용자에게 승계" in auto["succession_rule"]
     assert any("승계하지 않을 경우에만 4개월" in step for step in auto["administrative_steps"])
     manual = process_invention_disclosure("발명", ["A"], profile="public_research", has_advance_succession_rule=False)

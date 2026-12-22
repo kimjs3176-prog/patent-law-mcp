@@ -4,9 +4,9 @@
 기준값과 조항 번호는 모두 정책 YAML(policies/kipo_notice_rules.yaml)에서 읽습니다.
 
 - calculate_royalty_estimate: 실시료·매각 예정가격 (시행규칙 제11조)
-- calculate_registration_compensation: 등록보상금 (영 제16조)
-- plan_national_disposal: 처분 방식·계약기간·입찰 공고·제출 서류 판정 (영 제10조·제11조, 시행규칙 제5조~제9조)
-- get_trustee_obligations: 수탁기관 업무 일정·의무 (고시 제15조~제19조, 시행규칙 제12조·제13조, 영 제18조)
+- calculate_registration_compensation: 등록보상금 (규정 제16조)
+- plan_national_disposal: 처분 방식·계약기간·입찰 공고·제출 서류 판정 (규정 제10조·제11조, 시행규칙 제5조~제9조)
+- get_trustee_obligations: 수탁기관 업무 일정·의무 (고시 제15조~제19조, 시행규칙 제12조·제13조, 규정 제18조)
 - guide_national_dispute: 국유특허 심판·소송 대응 절차 (고시 제21조~제24조)
 """
 
@@ -18,6 +18,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 from pydantic import Field
 
 from patent_law_mcp.config import today_kst
+from patent_law_mcp.answer import day_text, days_left_text, lead
 from patent_law_mcp.tools.deadlines import adjust_for_holidays, holiday_name
 from patent_law_mcp.policies.policy_manager import PolicyManager, policy_for, policy_manager
 from patent_law_mcp.tools.employee_invention_practice import (
@@ -181,7 +182,23 @@ def calculate_royalty_estimate(
     ]
     result["warnings"] = warnings
     result["legal_audit_basis"] = pm.audit_block("예정가격 산식")
-    return result
+    total = result["estimated_price_krw"]
+    if total is not None:
+        conclusion = f"{result['purpose']}은 {total:,}원입니다 ({result['formula']})."
+        if purpose == "license" and license_type == "exclusive" and total < pm.section("exclusive_licensing")["minimum_royalty_amount"]:
+            conclusion += f" 전용실시 최소실시료 {pm.section('exclusive_licensing')['minimum_royalty_amount']:,}원보다 적으므로 그 이상으로 정해야 합니다."
+    elif purpose == "sale":
+        conclusion = (
+            f"실시료 추정총액을 계산할 수 없어 유사 특허 매매실례가격({result['comparable_range']})을 기준으로 정합니다."
+            if comparable_sale_prices_krw
+            else f"매각 예정가격(총액)은 아직 정할 수 없습니다. 남은 존속기간의 연도별 판매예정수량이나 매매실례가격이 필요합니다. 단위당 {result['unit_royalty_krw']:,}원은 참고값입니다."
+        )
+    else:
+        conclusion = f"판매예정수량이 없어 제품 단위당 실시료 {result['unit_royalty_krw']:,}원으로 정합니다. 총액을 내려면 연도별 판매예정수량이 필요합니다."
+    years = len(annual_sales_quantities or [])
+    return lead(result, conclusion, [
+        f"공장도가격 1개를 {years}년 내내 같은 가격으로 보았습니다." if years > 1 and count == 1 else None,
+    ])
 
 
 # ---------------------------------------------------------------- 등록보상금
@@ -192,18 +209,18 @@ _RIGHT_LABEL = {"patent": "특허권", "utility_model": "실용신안권", "desi
 def calculate_registration_compensation(
     right_type: RightType,
     inventor_shares: Annotated[List[InventorShare], Field(min_length=1)],
-    already_paid_for_same_invention: bool = False,
+    already_paid_for_same_invention: Optional[bool] = None,
     number_of_rights: Annotated[int, Field(ge=1, le=100)] = 1,
     reduction_ground: ReductionGround = "none",
     withhold_all: bool = False,
     rights_already_paid: Annotated[Optional[int], Field(ge=0, le=100)] = None,
 ) -> Dict[str, Any]:
-    """국가직무발명특허권등 등록보상금 상한을 발명자 지분대로 나눕니다 (영 제16조).
+    """국가직무발명특허권등 등록보상금 상한을 발명자 지분대로 나눕니다 (규정 제16조).
 
     Args:
         right_type: "patent"(특허권), "utility_model"(실용신안권), "design"(디자인권)
         inventor_shares: 발명자별 지분 (0~1 소수, 합계 1)
-        already_paid_for_same_invention: 같은 직무발명에 이미 등록보상금을 받았으면 True (한 번만 지급)
+        already_paid_for_same_invention: 같은 직무발명에 이미 등록보상금을 받았으면 True (한 번만 지급). 모르면 비움
         number_of_rights: 등록된 권리 수 (서로 다른 직무발명의 권리마다 지급)
         reduction_ground: 고시 별표 1 감액 사유 — "none", "unauthorized_filing_after_report"(전액 미지급),
             "unreported_own_filing"(전액 미지급 또는 50%), "confidentiality_breach"(50%)
@@ -228,14 +245,16 @@ def calculate_registration_compensation(
     if already_paid_for_same_invention and rights_already_paid is None:
         if number_of_rights > 1:
             # 서로 다른 직무발명의 권리 묶음이면 일부만 이미 받았을 수 있다 — 전부 0원으로 단정하지 않는다
-            return {**base, "decision": "판단보류", "payable": None, "total_compensation_krw": None,
+            return lead({**base, "decision": "판단보류", "payable": None, "total_compensation_krw": None,
                     "missing_fields": ["rights_already_paid"],
-                    "reason": f"{number_of_rights}개 권리 중 이미 등록보상금을 받은 권리 수를 알려 주십시오. {once_rule}"}
+                    "reason": f"{number_of_rights}개 권리 중 이미 등록보상금을 받은 권리 수를 알려 주십시오. {once_rule}"},
+                    f"이미 등록보상금을 받은 권리 수를 알아야 금액을 정할 수 있습니다. {once_rule}")
         paid = 1
     if paid > number_of_rights:
         raise ValueError("rights_already_paid는 number_of_rights보다 클 수 없습니다.")
     if paid == number_of_rights:
-        return {**base, "decision": "부적격", "payable": False, "total_compensation_krw": 0, "reason": once_rule}
+        return lead({**base, "decision": "부적격", "payable": False, "total_compensation_krw": 0, "reason": once_rule},
+                    f"등록보상금을 지급할 수 없습니다. {once_rule}")
 
     pool = per_right * (number_of_rights - paid)
     reduce_ratio, reduction = apply_compensation_reduction(pm, reduction_ground, withhold_all)
@@ -243,7 +262,12 @@ def calculate_registration_compensation(
         reduction["before_reduction_krw"] = pool
         pool = int(pool * Fraction(str(reduce_ratio)))
     payouts = allocate_pool(pool, shares)
-    return {
+    split = ", ".join(f"{s.name} {p:,}원" for s, p in zip(shares, payouts))
+    conclusion = (
+        f"등록보상금은 최대 {pool:,}원입니다 ({split}). 상한이며 실제 지급액은 예산 등을 고려해 정합니다."
+        if pool else f"등록보상금을 지급하지 않습니다 (0원). 감액 사유: {reduction['ground']} ({art['compensation_reduction']})."
+    )
+    return lead({
         **base,
         "payable": pool > 0,
         "amount_is_upper_bound": True,
@@ -259,7 +283,10 @@ def calculate_registration_compensation(
             f"등록요청 서류(별지 제2호서식 등록요청서, 직무발명 의견서, 등록결정서·등록증 사본, 보상금 지급 서류) 구비 ({art['registration_request']})",
             f"직무발명보상금 비과세 한도 연 {pm.section('income_tax')['tax_free_limit_annual']:,}원 합산 확인 ({art['tax_free_limit']})",
         ],
-    }
+    }, conclusion, [
+        "같은 직무발명으로 이미 등록보상금을 받은 적이 없다고 보았습니다. 받았다면 지급할 수 없습니다."
+        if already_paid_for_same_invention is None and rights_already_paid is None and pool else None,
+    ])
 
 
 # ---------------------------------------------------------------- 처분 방식·절차 판정
@@ -282,8 +309,8 @@ def plan_national_disposal(
 
     Args:
         disposal_type: "non_exclusive"(통상실시권 허락), "exclusive"(전용실시권 설정), "sale"(매각)
-        free_ground: 무상 처분 사유 번호 1~4 (영 제10조 제2항 각 호). 유상이면 비움
-        private_contract_exception: 전용실시·매각을 수의계약으로 하려는 경우 그 사유 번호 1~7 (영 제11조 제2항 단서 각 호)
+        free_ground: 무상 처분 사유 번호 1~4 (규정 제10조 제2항 각 호). 유상이면 비움
+        private_contract_exception: 전용실시·매각을 수의계약으로 하려는 경우 그 사유 번호 1~7 (규정 제11조 제2항 단서 각 호)
         handled_by: "kipo"(지식재산처 직접) 또는 "trustee"(수탁기관)
         contract_start_date: 계약(예정)일 — 주면 계약기간 상한일을 계산
         patent_expiry_date: 존속기간 만료일 — 계약일부터 4년 이내 만료면 만료일까지 연장 가능
@@ -305,7 +332,7 @@ def plan_national_disposal(
         if handled_by == "trustee":
             warnings.append("국가기관 직접 실시(제3호)는 지식재산처장의 승인 사항입니다. 수탁기관 계약 절차가 아닙니다.")
         ground_text = proc["free_disposal_grounds"][2]
-        return {
+        return lead({
             "disposal": f"{label} — 국가기관 직접 실시 승인",
             "handled_by": "지식재산처",
             "consideration": f"무상 — {ground_text} ({art['free_disposal_grounds']})",
@@ -315,7 +342,7 @@ def plan_national_disposal(
             "procedure_steps": [
                 f"국가기관의 장(발명기관의 장 포함)이 무상실시 승인신청서를 지식재산처장에게 제출 ({art['free_use_by_state_agency']})",
                 f"무상실시 기간·조건에 관해 발명기관의 장 및 관계기관의 장 의견 청취 ({art['opinion_hearing']})",
-                "승인 후 공공의 목적 범위에서 직접 실시. 무상이므로 처분보상금(영 제17조)은 없음",
+                "승인 후 공공의 목적 범위에서 직접 실시. 무상이므로 처분보상금(규정 제17조)은 없음",
             ],
             "documents_from_applicant": [
                 "무상실시 승인신청서 (시행규칙 별지 제3호서식)",
@@ -326,10 +353,15 @@ def plan_national_disposal(
             "private_contract_exceptions": [],
             "warnings": warnings,
             "legal_audit_basis": pm.audit_block("처분 방식"),
-        }
+        }, "국가기관이 직접 실시하는 경우이므로 계약이나 입찰 없이 지식재산처장의 무상실시 승인을 받습니다.")
 
     if handled_by == "trustee" and disposal_type == "sale":
         raise ValueError(f"수탁기관의 위탁업무는 전용실시권 설정·통상실시권 허락과 홍보 등 관리입니다 ({art['trustee_scope']}). 매각은 지식재산처가 직접 처분합니다.")
+
+    if disposal_type != "sale" and contract_start_date and patent_expiry_date and patent_expiry_date <= contract_start_date:
+        raise ValueError(
+            f"존속기간 만료일({patent_expiry_date.isoformat()})이 계약일({contract_start_date.isoformat()})보다 늦지 않아 실시계약을 할 수 없습니다. 날짜를 확인하십시오."
+        )
 
     # 유상·무상
     if free_ground is not None:
@@ -355,11 +387,18 @@ def plan_national_disposal(
             warnings.append("통상실시권은 원래 수의계약이므로 private_contract_exception은 필요 없습니다.")
     elif private_contract_exception is not None:
         method = f"수의계약 — 예외 사유: {exceptions[private_contract_exception - 1]} ({art['exclusive_competitive_bidding']} 단서)"
+    elif free_ground is not None:
+        method = f"미정 — 무상이면 경쟁입찰을 할 수 없어 수의계약 예외 사유가 필요함 ({art['exclusive_competitive_bidding']} 단서)"
     else:
         method = f"경쟁입찰 ({art['exclusive_competitive_bidding']} 본문)"
+    undecided = method.startswith("미정")
 
     competitive = method.startswith("경쟁입찰")
+    opinion = f"예정가격 결정·무상실시 조건 등에 관해 발명기관의 장 및 관계기관의 장 의견 청취 ({art['opinion_hearing']})"
+    if undecided:
+        steps.append(f"수의계약 예외 사유 해당 여부를 먼저 확정 ({art['exclusive_competitive_bidding']} 단서) — 해당 사유가 없으면 유상 경쟁입찰로 진행")
     if competitive:
+        steps.append(opinion + " — 예정가격은 입찰 전에 정해 둠")
         steps.append(
             f"입찰일 {proc['bid_notice_days']}일 전까지 명칭·처분 종류·입찰 일시와 장소·참가 자격 등을 공고 — {proc['bid_notice_place']} ({art['bid_notice']})"
         )
@@ -367,6 +406,8 @@ def plan_national_disposal(
             documents.append(f"입찰자의 국유특허권 실시에 관한 사업계획서 ({art['exclusive_bidder_plan']} 제1항)")
             steps.append(f"사업계획서·사업화 가능성·특허 특성·입찰금액·위원회 심의 등을 고려해 전용실시권자 결정 ({art['exclusive_bidder_plan']} 제2항)")
     else:
+        if undecided:
+            warnings.append("아래 절차와 서류는 수의계약 예외 사유가 인정되는 경우를 기준으로 적었습니다.")
         documents += [
             "수의계약신청서 (시행규칙 별지 제4호서식)",
             *[
@@ -376,7 +417,7 @@ def plan_national_disposal(
         ]
         steps.append(f"수의계약신청서를 지식재산처장 또는 수탁기관의 장에게 제출 ({art['private_contract_application']})")
 
-    steps.append(f"예정가격 결정·무상실시 조건 등에 관해 발명기관의 장 및 관계기관의 장 의견 청취 ({art['opinion_hearing']})")
+        steps.append(opinion)
     steps.append(f"계약서 작성 — 필수 기재: {', '.join(proc['contract_required_items'])} ({art['contract_items']} 제2항)")
     if handled_by == "trustee":
         steps.append(f"수탁기관은 기재사항을 갖춘 계약서와 신청서류로 지식재산처장 승인을 받고, 체결 후 완료문서 송부 ({art['trustee_contract_approval']} 제2항)")
@@ -387,12 +428,12 @@ def plan_national_disposal(
         )
     else:
         steps.append(
-            "처분 내용을 발명기관의 장에게 통지 → 발명기관의 장이 발명자에게 통지 (영 제14조 제1항·제2항). 무상 처분이라 처분보상금(영 제17조)은 없음"
+            "처분 내용을 발명기관의 장에게 통지 → 발명기관의 장이 발명자에게 통지 (규정 제14조 제1항·제2항). 무상 처분이라 처분보상금(규정 제17조)은 없음"
             if free_ground is not None
-            else "처분 내용과 처분보상금 지급 사항을 발명기관의 장에게 통지 → 발명기관의 장이 발명자에게 통지 (영 제14조 제1항·제2항)"
+            else "처분 내용과 처분보상금 지급 사항을 발명기관의 장에게 통지 → 발명기관의 장이 발명자에게 통지 (규정 제14조 제1항·제2항)"
         )
     if disposal_type == "exclusive" and free_ground is not None:
-        steps.append(f"무상 처분이라 최소실시료 납부 단계 없음 — 무상 사유(영 제10조 제2항 제{free_ground}호) 근거 서류를 계약 서류에 첨부")
+        steps.append(f"무상 처분이라 최소실시료 납부 단계 없음 — 무상 사유(규정 제10조 제2항 제{free_ground}호) 근거 서류를 계약 서류에 첨부")
         steps.append(f"전용실시권 설정등록 ({art['exclusive_license_registration']})")
     elif disposal_type == "exclusive":
         steps.append(f"최소실시료 {excl['minimum_royalty_amount']:,}원 이상을 계약일부터 {excl['payment_deadline_days']}일 이내 납부 ({art['exclusive_minimum_royalty']})")
@@ -444,9 +485,25 @@ def plan_national_disposal(
                     "recommended_notice_by는 입찰일을 빼고 거꾸로 세어 만 30일을 확보하고 공휴일·토요일을 피한 날입니다. 늦어도 recommended_notice_by까지 공고하면 어느 해석으로도 안전합니다.",
         }
     elif bid_date and not competitive:
-        warnings.append("수의계약이므로 입찰 공고가 필요 없습니다.")
+        warnings.append("처분 방법이 정해지지 않아 입찰 공고일을 계산하지 않았습니다." if undecided else "수의계약이므로 입찰 공고가 필요 없습니다.")
 
-    return {
+    paid_text = "무상" if free_ground is not None else "유상"
+    if undecided:
+        conclusion = f"{label}을 무상으로 하려면 수의계약 예외 사유가 필요합니다. 해당 사유가 없으면 유상 경쟁입찰로 진행해야 합니다."
+    else:
+        conclusion = f"{label}은 {paid_text}·{'경쟁입찰로' if competitive else '수의계약으로'} 진행합니다."
+    if term.get("latest_end_date"):
+        conclusion += f" 계약기간은 {day_text(date.fromisoformat(term['latest_end_date']))}까지 정할 수 있습니다."
+    elif disposal_type != "sale":
+        conclusion += f" 계약기간은 {proc['max_contract_years']}년 이내가 원칙입니다."
+    if bid:
+        conclusion += f" 입찰 공고는 {day_text(date.fromisoformat(bid['recommended_notice_by']))}까지 하면 안전합니다."
+    assumptions = [
+        "수의계약 예외 사유가 없다고 보았습니다. 해당 사유가 있으면 수의계약으로 할 수 있습니다." if competitive else None,
+        "무상 처분 사유가 없다고 보았습니다." if free_ground is None else None,
+    ]
+    return lead({
+        **({"decision": "판단보류", "missing_fields": ["private_contract_exception"]} if undecided else {}),
         "disposal": label,
         "handled_by": "수탁기관" if handled_by == "trustee" else "지식재산처",
         "consideration": consideration,
@@ -462,7 +519,7 @@ def plan_national_disposal(
         "private_contract_exceptions": exceptions if disposal_type != "non_exclusive" else [],
         "warnings": warnings,
         "legal_audit_basis": pm.audit_block("처분 방식"),
-    }
+    }, conclusion, assumptions)
 
 
 # ---------------------------------------------------------------- 수탁기관 업무
@@ -515,7 +572,7 @@ def get_trustee_obligations(
         "per_contract_obligations": [
             f"계약서 필수 기재: {', '.join(proc['contract_required_items'])} ({art['contract_items']} 제2항)",
             f"계약서·신청서류를 갖춰 지식재산처장 승인 후 체결, 체결 완료문서 송부 ({art['trustee_contract_approval']} 제2항)",
-            f"처분결과 통지 — 계약서 사본 + {', '.join(proc['result_notice_items'])} ({art['disposal_result_notice']}, 영 제14조 제3항)",
+            f"처분결과 통지 — 계약서 사본 + {', '.join(proc['result_notice_items'])} ({art['disposal_result_notice']}, 규정 제14조 제3항)",
             f"계약기간 만료 후 정산서류를 받아 정산하고 결과를 지식재산처에 송부해 실시료 납부고지서 발부 (계약상 선납분은 만료 전 발부 가능) ({art['trustee_settlement']})",
         ],
         "prohibitions": [
@@ -548,7 +605,18 @@ def get_trustee_obligations(
             "basis": f"처분수입금의 100분의 {ratio * 100:g} 범위에서 예산 등을 고려해 고시로 정함 ({art['contribution_compensation']}). 실제 지급액은 지식재산처 결정",
         }
     result["legal_audit_basis"] = pm.audit_block("기여보상금") if disposal_income_krw is not None else pm.audit_block("수탁기관 의무")
-    return result
+    due = last_quarter if last_quarter["due"] >= today else upcoming[0]
+    conclusion = f"다음 실적보고({due['quarter']})는 {day_text(due['due'])}까지입니다 ({days_left_text(due['due'], today)})."
+    if last_quarter["due"] < today:
+        conclusion += f" {last_quarter['quarter']} 보고는 기한({last_quarter['due'].isoformat()})이 지났으니 제출했는지 확인하십시오."
+    if contract_end_dates and result["settlement_due"]["expired_contracts"]:
+        conclusion += f" 만료된 계약 {len(result['settlement_due']['expired_contracts'])}건은 정산해야 합니다."
+    if organization_change_date:
+        notice_due = date.fromisoformat(result["change_notice_due"]["deadline"])
+        conclusion += f" 조직 변경 통보는 {day_text(notice_due)}까지입니다 ({days_left_text(notice_due, today)})."
+    if disposal_income_krw is not None:
+        conclusion += f" 기여보상금 상한은 {result['contribution_compensation']['upper_bound_krw']:,}원입니다."
+    return lead(result, conclusion)
 
 
 # ---------------------------------------------------------------- 심판·소송
@@ -585,5 +653,11 @@ def guide_national_dispute(
             "대리인 보수는 예산 범위에서 「변호사 보수 규정」 준용 (고시 제24조 제2항)",
         ]
         basis = art["litigation_procedure"]
-    return {"case_type": "특허심판" if case_type == "trial" else "특허법원 소송", "basis": basis, "steps": steps,
-            "legal_audit_basis": pm.audit_block("심판")}
+    if case_type == "litigation":
+        conclusion = "발명기관의 장이 소송을 수행하고, 진행 상황을 지식재산처장에게 알립니다."
+    elif trial_lost:
+        conclusion = "심결 등본을 송달받은 날부터 30일(불변기간) 안에 소를 제기해야 하므로, 지식재산처장과 발명기관의 장이 바로 소 제기 여부를 협의해야 합니다."
+    else:
+        conclusion = "지식재산처장의 통보를 받은 발명기관의 장이 심판당사자를 지정해 대응합니다."
+    return lead({"case_type": "특허심판" if case_type == "trial" else "특허법원 소송", "basis": basis, "steps": steps,
+            "legal_audit_basis": pm.audit_block("심판")}, conclusion)

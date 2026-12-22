@@ -9,6 +9,8 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Sequence
 
 from pydantic import Field
 
+from patent_law_mcp.answer import lead
+
 from patent_law_mcp.policies.policy_manager import ProfileName, policy_for
 
 LicenseType = Literal["non_exclusive", "exclusive"]
@@ -170,7 +172,19 @@ def design_licensing_terms(
             f"'{company_scale}' 참고 요율이 0원·0%로 설정되어 있어 무상 실시로 설계됩니다. 국유특허의 무상 처분 사유(국가 규정)는 "
             f"이 프로파일({pm.profile})에 적용되지 않으므로, 기관·사내 기준 요율을 정책 파일에 입력하거나 무상 근거를 따로 확인하십시오."
         )
-    return {
+    kind = "전용실시" if is_exclusive else "통상실시"
+    estimate = financial.get("estimated_annual_running_royalty_krw")
+    conclusion = f"{kind} {contract_period_years}년 조건 초안입니다. {'최소실시료' if national else '정액'} {financial['lump_sum_fee_krw']:,}원"
+    if national and not is_exclusive:
+        conclusion = f"{kind} {contract_period_years}년 조건 초안입니다. 정액 기술료 없음"
+    conclusion += f", 경상 기술료는 {running_text.split(' (점유율 미입력')[0]}입니다." + (f" 연간 약 {estimate:,}원으로 추정됩니다." if estimate is not None else "")
+    if warnings:
+        conclusion += f" 먼저 확인할 점: {warnings[0]}"
+    assumptions = [
+        "점유율을 받지 못해 요율과 금액을 확정하지 못했습니다. share_rate를 주면 계산합니다." if national and share_rate is None else None,
+        "예상 매출을 받지 못해 연간 기술료를 추정하지 않았습니다." if expected_sales_annual is None else None,
+    ]
+    return lead({
         "patent_id": patent_id,
         "license_structure": {
             "type": "전용실시권 (Exclusive License)" if is_exclusive else "통상실시권 (Non-exclusive License)",
@@ -183,7 +197,7 @@ def design_licensing_terms(
         "mandatory_practice_clauses": clauses,
         **({"warnings": warnings} if warnings else {}),
         "legal_audit_basis": pm.audit_block("예정가격 산식") if national else pm.audit_block("요율"),
-    } | ({"contract_term_rule": f"계약기간 {pm.section('disposal_procedure')['max_contract_years']}년 이내 (준비기간 1년 이상·존속기간 4년 내 만료 시 연장 가능, {art['contract_term']}) — plan_national_disposal로 상한일 계산"} if national else {})
+    }, conclusion, assumptions) | ({"contract_term_rule": f"계약기간 {pm.section('disposal_procedure')['max_contract_years']}년 이내 (준비기간 1년 이상·존속기간 4년 내 만료 시 연장 가능, {art['contract_term']}) — plan_national_disposal로 상한일 계산"} if national else {})
 
 
 # ---------------------------------------------------------------- 계약서 검토
@@ -407,10 +421,20 @@ def review_licensing_contract(
     else:
         summary = "자동 점검 항목 이상 없음 (최종 법무 검토 필요)"
 
-    return {
+    order = {"FAIL": 0, "WARNING": 1, "REVIEW": 2}
+    problems = sorted((c for c in checklist if c["status"] in order), key=lambda c: order[c["status"]])
+    action = {"FAIL": "수정", "WARNING": "조항 추가", "REVIEW": "문구 확인"}
+    if problems:
+        conclusion = f"{len(checklist)}개 항목 중 {len(problems)}개를 손봐야 합니다: " + "; ".join(
+            f"{re.sub(r' *[(].*', '', c['item'])}({action[c['status']]})" for c in problems
+        ) + "."
+    else:
+        conclusion = f"자동 점검 {len(checklist)}개 항목에서 문제를 찾지 못했습니다. 최종 판단은 법무 검토로 하십시오."
+    return lead({
         "license_type": license_type,
         "compliance_summary": summary,
+        "priority_actions": [f"[{action[c['status']]}] {c['item']} — {c['comment']}" for c in problems],
         "checklist": checklist,
         "limitations": "문장 단위 키워드 점검입니다. 조항 간 관계·예외 조항·별지 내용은 판단하지 못합니다.",
         "legal_audit_basis": pm.audit_block("계약서"),
-    }
+    }, conclusion)
