@@ -400,3 +400,19 @@ def test_lapsed_annuity_conclusion_is_plain():
 
     r = calculate_annuity_schedule(date(2022, 3, 2), date(2020, 1, 5), 3, as_of=date(2026, 2, 2), ownership="other")
     assert r["conclusion"].startswith("4년차분을") and "소멸했을 가능성" in r["conclusion"] and "정당한 사유" in r["conclusion"]
+
+
+def test_commercialization_checks_quotes_against_source():
+    from patent_law_mcp.tools.commercialization import ChecklistHit, evaluate_patent_commercialization
+
+    source = "본 발명의 떡은 기존의 떡에 비해 저장기간이 연장되어 장기 유통이 가능하다. 실험예 1에서 경도를 측정하였다."
+
+    def run(quote, **kw):
+        return evaluate_patent_commercialization("10-1", [ChecklistHit(id="T-A1", evidence=quote)], trl=5, **kw)
+
+    ok = run("저장기간이 연장되어 … 경도를 측정하였다", source_text=source)
+    assert "모두 원문에서 확인" in ok["evidence_status"] and "unmatched_evidence" not in ok
+    fake = run("매출이 300% 증가하였다", source_text=source)
+    assert fake["unmatched_evidence"] == ["T-A1"] and "잠정치" in fake["report_markdown"]
+    assert fake["total_score"] == ok["total_score"]  # 대조 결과는 표시만 하고 점수 규칙은 바꾸지 않는다
+    assert "대조 전" in run("매출이 300% 증가하였다")["evidence_status"]

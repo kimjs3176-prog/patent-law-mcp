@@ -165,5 +165,5 @@ Claude > 총판매예정수량 4,500개 × 52,000원 × 0.2 × 3% = 1,404,000원
 - 단건 연차료의 `schedule[].due_date`는 원기한이고 `due_date_if_holiday_shifted`가 보정 기한입니다. 일괄 조회의 `due_date`는 보정 기한으로 변경했고 원기한은 `original_due_date`입니다. 설정등록일의 입력값과 조회값이 다르면 연차료 계산을 보류합니다.
 - 회복 기한에는 [특허법 제21955호 부칙 제2조](https://law.go.kr/LSW/lsRvsDocListP.do?chrClsCd=010202&lsId=001455&lsRvsGubun=all)를 적용합니다. 적용되는 추가납부·보전기간 중 늦은 만료일이 2027-03-16 이후(당일 포함)인 건은 그 날부터 1년을 계산합니다. 이전 건은 종전 규정을 안내하고, 새 총리령상 금액·서식과 실제 권리 상태는 별도 확인이 필요합니다. `restoration_nominal_end`와 휴일 보정한 `restoration_until`을 구분합니다.
 - 첫 미납 연차의 공식 만료일을 알면 `additional_payment_expiry`·`supplementation_expiry`를 넣으십시오. 보전명령이 있거나 배제할 수 없고 만료일을 모르면 `supplementation_required=true`로 회복 판단을 보류합니다. 이 입력이 없으면 예정표는 보전명령이 없는 가정으로 계산되며 실제 기한·납부 이력을 확정하지 않습니다.
-- `legal_audit_basis`의 대조일은 저장된 기준선 정보입니다. 최신성은 별도 점검 결과를 확인합니다. 사업화 평가의 `evidence_status`는 입력 인용문과 원문 간 대조가 필요한지 표시합니다.
+- `legal_audit_basis`의 대조일은 저장된 기준선 정보입니다. 최신성은 별도 점검 결과를 확인합니다. 사업화 평가의 `evidence_status`는 입력 인용문과 원문 간 대조가 필요한지 표시하며, `source_text`로 원문을 주면 도구가 인용문을 대조합니다.
 - `uv run pytest -q tests/test_answer_quality.py`는 실무 질문 100건의 구조화된 입력을 로컬 MCP로 실행합니다. 외부 언어 모델의 질문 해석이나 최종 문장 품질은 별도 평가 대상입니다.

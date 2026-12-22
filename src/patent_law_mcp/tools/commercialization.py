@@ -37,7 +37,8 @@ def _rubric() -> Dict[str, Any]:
             "checked_items에 {id, evidence(원문 인용)}로 넣으십시오. 추정으로 고르지 마십시오. "
             "2) trl_rules에서 충족되는 가장 높은 단계 하나를 trl로 넣으십시오. "
             "3) 근거 문장(technology_reason 등)은 writing_rules대로 쓰거나, 비우면 원본의 점수 구간별 기본 문구를 씁니다. "
-            "4) ipc_codes(없으면 cpc_codes)·filing_date·registration_number·abstract를 넣으면 IPC 항목(T-B3·M1)과 V-RAY 보정을 도구가 계산합니다."
+            "4) source_text에 원문을 함께 넣으면 인용문이 원문에 있는지 도구가 대조합니다. "
+            "5) ipc_codes(없으면 cpc_codes)·filing_date·registration_number·abstract를 넣으면 IPC 항목(T-B3·M1)과 V-RAY 보정을 도구가 계산합니다."
         ),
         "scoring": f"각 항목 기본 {cs.BASE}점에서 가감, 상한 {cs.CAP}·하한 {cs.FLOOR}. 사업성 = 체크리스트 60% + V-RAY 지수 40%. 총점 = 기술성×0.35 + 시장성×0.35 + 사업성×0.30",
         "checklist": groups,
@@ -46,6 +47,24 @@ def _rubric() -> Dict[str, Any]:
         "score_version": cs.SCORE_VERSION,
         "upstream": "patent-summary-wizard analyze-commercialization",
     }
+
+
+def _squash(text: str) -> str:
+    """공백·따옴표·문장부호 차이를 무시하고 비교하기 위한 정규화."""
+    return re.sub(r"[\s\"'“”‘’「」『』.,;:·ㆍ()\[\]]", "", text).lower()
+
+
+def _missing_quotes(hits: Dict[str, str], source_text: str) -> List[str]:
+    """원문에 없는 인용문의 항목 ID. '…'로 줄인 인용은 조각마다 확인하고, IPC 자동 판정 항목은 인용문이 아니라 뺀다."""
+    source = _squash(source_text)
+    missing = []
+    for hid, evidence in hits.items():
+        if evidence.startswith("[IPC 자동 판정]"):
+            continue
+        pieces = [q for part in re.split(r"…|\.{3}|⋯|\(중략\)", evidence) if len(q := _squash(part)) >= 2]
+        if not pieces or any(q not in source for q in pieces):
+            missing.append(hid)
+    return missing
 
 
 def evaluate_patent_commercialization(
@@ -67,6 +86,7 @@ def evaluate_patent_commercialization(
     trl_reason: Annotated[Optional[str], Field(max_length=10_000)] = None,
     analysis: Annotated[Optional[str], Field(max_length=10_000)] = None,
     as_of: Optional[KDate] = None,
+    source_text: Annotated[Optional[str], Field(max_length=300_000)] = None,
 ) -> Dict[str, Any]:
     """특허 기술사업화 평가: 기술성·시장성·사업성 점수(55~95), 총점, TRL과 근거를 고정 양식 보고서(report_markdown)로 만듭니다.
     (patent-summary-wizard 평가 모델 포팅, 규칙 버전 s2-2026-11)
@@ -94,6 +114,7 @@ def evaluate_patent_commercialization(
         trl_reason: TRL 근거 1문장
         analysis: 종합 의견 2문장
         as_of: 평가 기준일 (기본 오늘, 잔존 권리기간 계산)
+        source_text: 특허 원문 (초록·청구항·명세서). 주면 checked_items의 인용문이 원문에 실제로 있는지 대조
     """
     if checked_items is None:
         return _rubric()
@@ -245,9 +266,23 @@ def evaluate_patent_commercialization(
     if appended:
         notes.append(f"점수 구간 결론 문장을 붙였습니다: {', '.join(appended)}")
 
+    evidence_status = "입력 인용문 원문 대조 전" if checked_items else "직접 인용 근거 없음"
+    unmatched: List[str] = []
+    quoted = [h for h in hits if not hits[h].startswith("[IPC 자동 판정]")]
+    if quoted and source_text:
+        unmatched = _missing_quotes(hits, source_text)
+        evidence_status = (
+            f"인용문 {len(quoted)}개 중 {len(unmatched)}개가 원문에 없음 — 점수는 잠정치" if unmatched else f"인용문 {len(quoted)}개 모두 원문에서 확인"
+        )
+        if unmatched:
+            warnings.append(
+                f"원문에서 찾지 못한 인용문: {', '.join(unmatched)}. 원문 그대로 다시 인용하거나, 원문에 근거가 없으면 그 항목을 빼고 다시 평가하십시오."
+            )
+
     result = {
         "mode": "평가 결과",
-        "evidence_status": "입력 인용문 원문 대조 전" if checked_items else "직접 인용 근거 없음",
+        "evidence_status": evidence_status,
+        **({"unmatched_evidence": unmatched} if unmatched else {}),
         "patent_id": patent_id,
         "title": title or "",
         "total_score": total,
@@ -336,6 +371,8 @@ def render_report(r: Dict[str, Any]) -> str:
         f"| **실행성 지수** | **{v['index']}** | |",
         "",
         f"사업성 = {v['business_blend']}",
+        "",
+        f"근거 확인: {r['evidence_status']}",
         "",
         f"<sub>총점 = 기술성×0.35 + 시장성×0.35 + 사업성×0.30 · 각 항목 기본 60점, 55~95점 · 기준일 {r['as_of']} · 평가 규칙 {r['score_version']} · {r['disclaimer']}</sub>",
     ]
