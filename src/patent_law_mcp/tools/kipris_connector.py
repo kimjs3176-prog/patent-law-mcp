@@ -11,6 +11,7 @@ KIPRIS 응답 구조는 patent-video-skill/toolkit/scripts/kipris.py의 parse()�
 
 import re
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -50,7 +51,15 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
     auto 판정: 7·9자리 → 등록번호, 13자리 → 출원번호.
     13자리 공개번호(10-YYYY-NNNNNNN)는 출원번호와 형식이 같으므로 number_type="publication"으로 지정해야 합니다.
     """
-    raw = re.sub(r"[\s\-제호]", "", identifier.strip().upper())
+    text = unicodedata.normalize("NFKC", identifier).strip().upper()  # 전각 숫자도 읽는다
+    if number_type == "auto":
+        # "공개번호 10-2011-0091428"처럼 종류를 함께 적으면 그 종류로 본다 — 출원번호와 형식이 같아 숫자만으로는 다른 특허를 찾게 된다
+        labels = {kind for word, kind in (("출원", "application"), ("등록", "registration"), ("공개", "publication")) if word in text}
+        if len(labels) == 1:
+            number_type = labels.pop()  # type: ignore[assignment]
+        elif re.search(r"(?<!\d)10-\d{7}-\d{4}(?!\d)", text):
+            number_type = "registration"  # 등록원부 표기 10-1099619-0000
+    raw = re.sub(r"[\s\-제호]", "", text)
     m = re.fullmatch(r"KR(\d+)([AB]\d?)", raw)
     if m:
         digits, kind_code = m.groups()
@@ -79,6 +88,9 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
 
     if len(digits) in (9, 13) and digits.startswith("20"):
         raise ValueError("실용신안(20-)은 지원하지 않습니다. 특허(10-) 번호를 입력하십시오.")
+
+    if len(digits) == 9 and digits.startswith("30"):
+        raise ValueError("디자인(30-)은 지원하지 않습니다. 특허(10-) 번호를 입력하십시오.")
 
     if number_type == "registration":
         if len(digits) == 7:
@@ -332,7 +344,7 @@ def fetch_patent_smart(
         patent_identifier: 특허번호 (예: "10-1070281", "10-2010-0062402", "KR101070281B1",
             해외: "US10000000B2", "US 2020/0123456", "EP1000000B1", "WO 2020/123456")
         number_type: 번호 종류 ("auto", "application"(출원), "registration"(등록), "publication"(공개)).
-            auto는 7·9자리를 등록번호, 13자리를 출원번호로 봅니다. 13자리 공개번호는 "publication"으로 지정하십시오.
+            auto는 7·9자리를 등록번호, 13자리를 출원번호로 봅니다. 13자리 공개번호는 "공개번호 10-2011-0091428"처럼 적거나 "publication"으로 지정하십시오.
         refresh: True면 캐시를 무시하고 다시 조회
 
     출원번호 조회에는 KIPRIS Plus 인증키(환경변수 KIPRIS_API_KEY)가 필요합니다.

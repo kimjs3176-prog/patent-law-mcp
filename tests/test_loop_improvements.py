@@ -364,3 +364,21 @@ def test_scope_match_flags_out_of_range_value():
     assert out["matched_elements"] == "1/2" and "벗어난" in out["licensing_necessity_evaluation"]
     ok = verify_tech_transfer_scope_match(claim, "곡물을 분쇄하고 밀가루 0.5 중량%를 첨가하고 펀칭한다")
     assert ok["matched_elements"] == "2/2"
+
+
+@pytest.mark.parametrize("text, kind, display", [
+    ("공개번호 10-2011-0091428", "publication", "10-2011-0091428"),
+    ("공개특허 10-2011-0091428", "publication", "10-2011-0091428"),
+    ("출원번호 10-2010-0123901", "application", "10-2010-0123901"),
+    ("10-2010-0123901", "application", "10-2010-0123901"),
+    ("등록번호 10-1099619-0000", "registration", "10-1099619"),
+    ("10-1099619-0000", "registration", "10-1099619"),
+    ("１０-1099619", "registration", "10-1099619"),
+])
+def test_number_label_decides_kind(text, kind, display):
+    from patent_law_mcp.tools.kipris_connector import parse_kr_patent_number
+
+    n = parse_kr_patent_number(text)
+    assert (n.kind, n.display) == (kind, display)
+    # 호출자가 종류를 직접 지정하면 그 값이 우선
+    assert parse_kr_patent_number("공개번호 10-2011-0091428", "application").kind == "application"
