@@ -221,3 +221,33 @@ def test_minimum_royalty_deadline_in_months(term, status):
     text = f"제3조(최소실시료) 을은 최소실시료 3,000,000원을 계약체결일로부터 {term}에 납부한다."
     item = next(c for c in review_licensing_contract(text, profile="national")["checklist"] if "최소실시료" in c["item"])
     assert item["status"] == status
+
+
+# ---------------------------------------------------------------- 법령 점검 동시 조회
+def test_legal_check_runs_concurrently_and_keeps_order_and_budget():
+    import time
+
+    from patent_law_mcp import legal_sources as ls
+    from patent_law_mcp.config import remaining_budget, request_deadline
+
+    seen = []
+
+    def slow(source):
+        seen.append(remaining_budget())
+        time.sleep(0.2)
+        if source["id"] == "notice":
+            raise ls.LawSourceError("고시 화면 오류")
+        base = ls.load_baseline()["sources"][source["id"]]
+        return {"seq": base["seq"], "effective_date": ""}, {k: v["text"] for k, v in base["articles"].items()}
+
+    sources = ls.load_sources()
+    start = time.monotonic()
+    token = request_deadline.set(start + 50)
+    try:
+        r = ls.check_sources(fetch=slow)
+    finally:
+        request_deadline.reset(token)
+    assert time.monotonic() - start < 0.2 * len(sources) * 0.6
+    assert r["unchanged"] == [s["name"] for s in sources if s["id"] != "notice"]
+    assert [e["id"] for e in r["errors"]] == ["notice"]
+    assert len(seen) == len(sources) and all(b is not None and b <= 50 for b in seen)  # 요청 시간 한도가 작업 스레드에도 전달됨

@@ -9,6 +9,7 @@
 인증키(LAW_OC) 없이 공개 웹 화면을 읽습니다. 화면 구조가 바뀌면 오류로 알립니다 (조용히 '변경 없음'으로 처리하지 않음).
 """
 
+import contextvars
 import difflib
 import hashlib
 import json
@@ -16,6 +17,7 @@ import re
 import time
 import urllib.parse
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -33,6 +35,7 @@ SITE = "https://www.law.go.kr"
 _HEAD = re.compile(r"(?m)^\s*(제\s*\d+\s*조(?:\s*의\s*\d+)?)\s*\(([^)\n]{1,60})\)")
 _ADDENDA = re.compile(r"(?m)^\s*부\s*칙")
 MAX_DIFF_LINES = 40
+MAX_WORKERS = 4  # 동시에 조회할 법령 수. 하나씩 하면 원격 서버의 요청 시간 한도 안에 목록 끝까지 못 간다
 
 
 class LawSourceError(RuntimeError):
@@ -229,6 +232,27 @@ def _version_only_result(source: Dict[str, Any], base: Optional[Dict[str, Any]],
     }
 
 
+def _attempt(fn: Callable[[Dict[str, Any]], Any], source: Dict[str, Any]) -> Tuple[Any, Optional[Exception]]:
+    try:
+        return fn(source), None
+    except Exception as e:  # noqa: BLE001 — 법령 하나 실패가 전체 점검을 막지 않도록
+        return None, e
+
+
+def _collect(
+    sources: List[Dict[str, Any]], fetch: Callable[[Dict[str, Any]], Any], upcoming: Optional[Callable[[Dict[str, Any]], Any]]
+) -> List[Tuple[Tuple[Any, Optional[Exception]], Tuple[Any, Optional[Exception]]]]:
+    """법령마다 (시행예정 조회 결과, 원문 조회 결과)를 동시에 받아 목록 순서대로 돌려줍니다."""
+    def work(s: Dict[str, Any]) -> Tuple[Tuple[Any, Optional[Exception]], Tuple[Any, Optional[Exception]]]:
+        ahead = _attempt(upcoming, s) if upcoming and s["kind"] == "law" else (None, None)
+        return ahead, _attempt(fetch, s)
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        # 요청 처리 시간 한도(contextvar)가 작업 스레드에서도 보이도록 컨텍스트를 복사해 넘긴다
+        jobs = [pool.submit(contextvars.copy_context().run, work, s) for s in sources]
+        return [j.result() for j in jobs]
+
+
 def check_sources(
     ids: Optional[List[str]] = None,
     fetch: Callable[[Dict[str, Any]], Tuple[Dict[str, str], Dict[str, str]]] = fetch_current,
@@ -245,20 +269,14 @@ def check_sources(
             upcoming_changes.append({"id": s["id"], "name": s["name"], "scheduled": info["upcoming"],
                                      "detail": info.get("detail") or {}, "url": info.get("url", "")})
 
-    for s in sources:
+    for s, ((info, ahead_error), (fetched, e)) in zip(sources, _collect(sources, fetch, upcoming)):
         base = baseline["sources"].get(s["id"])
-        info = None
-        if upcoming and s["kind"] == "law":
-            try:
-                info = upcoming(s)
-                record_upcoming(s, info)
-            except Exception as e:  # noqa: BLE001 — 시행예정 확인 실패는 본 점검을 막지 않음
-                upcoming_errors.append({"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:200]})
-                upcoming_failed.append(s)
-                info = None
-        try:
-            version, articles = fetch(s)
-        except Exception as e:  # noqa: BLE001 — 법령 하나 실패가 전체 점검을 막지 않도록
+        if ahead_error is not None:  # 시행예정 확인 실패는 본 점검을 막지 않음
+            upcoming_errors.append({"id": s["id"], "name": s["name"], "error": f"{type(ahead_error).__name__}: {ahead_error}"[:200]})
+            upcoming_failed.append(s)
+        elif info is not None:
+            record_upcoming(s, info)
+        if e is not None:
             details = {"id": s["id"], "name": s["name"], "error": f"{type(e).__name__}: {e}"[:300],
                        "transient": _is_transient(e)}
             current = (info or {}).get("current") or {}
@@ -267,6 +285,7 @@ def check_sources(
             else:
                 errors.append(details)
             continue
+        version, articles = fetched
         results.append(compare_source(s, base, version, articles))
     # 시행예정 조회가 일시 장애(DNS 이름 해석 실패 등)로 실패한 법령은 전체 점검을 마친 뒤 한 번 더
     # 시도합니다. 점검에 걸린 시간만큼 간격이 벌어져 짧은 장애는 회복된 뒤 다시 확인할 수 있습니다.
