@@ -460,3 +460,17 @@ def test_late_renewal_states_deadline_and_unused_sale_prices_are_flagged(monkeyp
     assert "2026-12-04" in r["conclusion"] and "이미 신청했다면" in r["conclusion"]
     sale = calculate_royalty_estimate([10000], 0.2, [1000], purpose="sale", comparable_sale_prices_krw=[3_000_000])
     assert any("매매실례가격은 쓰지 않았습니다" in w for w in sale["warnings"])
+
+
+@pytest.mark.parametrize("summary, expected", [
+    ("저장기간이 두 배로 늘어난다.", ["두 배"]),
+    ("비용이 절반으로 줄고 매출 10억원 증가가 예상된다.", ["절반", "10억원"]),
+    ("경도가 약 30퍼센트 감소했다.", None),  # 원문에 30%가 있음
+    ("생산비가 45퍼센트 줄었다.", ["45퍼센트"]),
+    ("원료 300원료와 수 배추를 쓴다.", None),
+])
+def test_grounding_reports_word_figures_it_cannot_fix(summary, expected):
+    from patent_law_mcp.tools.grounding import ground_summary_figures
+
+    r = ground_summary_figures(summary, "실시예의 떡은 경도가 비교예보다 30% 감소하였다.")
+    assert r.get("needs_manual_check") == expected

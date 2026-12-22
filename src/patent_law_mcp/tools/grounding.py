@@ -31,6 +31,20 @@ def _scope_label(whole: bool, text: str) -> str:
     return "전체 텍스트"
 
 
+# 업스트림 규칙이 수치로 보지 않는 표기. 문장을 고치지는 않고 원문에 없으면 직접 확인하도록 알린다
+_WORD_FIGURE_RE = re.compile(
+    r"\d[\d,.]*\s*퍼센트|(?<![가-힣])(?:두|세|네|다섯|여섯|열|수|몇|수십)\s*배(?![가-힣]*추)|절반|반감"
+    r"|\d[\d,.]*\s*(?:천|백|십)?\s*(?:만|억|조)\s*(?:원|톤|명|개)|\d[\d,.]*\s*원(?![가-힣]*료)"
+)
+
+
+def _unhandled_figures(text: str, source: str) -> List[str]:
+    """고쳐지지 않은 수치 표현 중 원문에 같은 표현(퍼센트는 %도)이 없는 것."""
+    src = re.sub(r"\s", "", source).replace("퍼센트", "%")
+    found = [m.group(0).strip() for m in _WORD_FIGURE_RE.finditer(text)]
+    return list(dict.fromkeys(f for f in found if re.sub(r"\s", "", f).replace("퍼센트", "%") not in src))
+
+
 def ground_summary_figures(
     summary_text: Annotated[str, Field(min_length=1, max_length=50_000)],
     source_text: Annotated[str, Field(min_length=1, max_length=300_000)],
@@ -61,10 +75,14 @@ def ground_summary_figures(
     for t in after:
         if t in removed:
             removed.remove(t)
+    unhandled = _unhandled_figures(sanitized, source_text)
     return {
         "sanitized_text": sanitized,
         "changed": sanitized != summary_text,
         "removed_figures": removed,
+        **({"needs_manual_check": unhandled, "warnings": [
+            f"자동으로 고치지 못한 표현이 원문에 없습니다: {', '.join(unhandled)}. 원문 근거를 확인하거나 문장에서 빼십시오."
+        ]} if unhandled else {}),
         "scope": _scope_label(whole, summary_text),
         "upstream": "patent-summary-wizard summaryGrounding.ts",
     }
