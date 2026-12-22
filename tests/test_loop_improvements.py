@@ -699,3 +699,31 @@ def test_disposal_plan_rejects_expired_patent():
 
     with pytest.raises(ValueError, match="처분할 권리가 없습니다"):
         plan_national_disposal("sale", patent_expiry_date=date(2020, 1, 1))
+
+
+def _contract_items(text, license_type="non_exclusive"):
+    r = review_licensing_contract(text, license_type, profile="national")
+    return {c["item"].split("(")[0].strip(): c for c in r["checklist"]}
+
+
+def test_contract_evidence_is_the_sentence_that_decided_the_status():
+    items = _contract_items(
+        "제2조(실시권의 범위) 을은 대한민국 내에서 위 특허의 전부를 생산, 사용, 양도할 수 있다.\n"
+        "제4조(실시료) 을은 계약제품 순매출액의 3%를 실시료로 납부한다.\n"
+        "제5조(보고) 을은 판매실적을 다음 해 1월 31일까지 갑에게 보고한다.\n"
+        "제6조 을은 갑의 사전 서면 동의 없이 실시권을 양도하거나 재실시를 허락할 수 없다.\n제7조(계약기간) 계약기간은 3년으로 한다."
+    )
+    assert items["매출 보고 및 장부 열람권"]["evidence"].startswith("제5조")
+    assert items["재실시권"]["status"] == "PASS" and items["재실시권"]["evidence"].startswith("제6조")
+    assert items["계약 기간·실시 범위 명시"]["status"] == "PASS"
+    waived = _contract_items("실시료는 매출액의 3%로 한다.\n을은 매출을 보고할 의무가 없다.")
+    assert waived["매출 보고 및 장부 열람권"]["evidence"] == "을은 매출을 보고할 의무가 없다."
+
+
+@pytest.mark.parametrize("text,status", [
+    ("을은 통상실시권을 허락받아 제품을 생산·판매 및 양도할 수 있다.", "WARNING"),  # 제품 양도는 실시행위 (특허법 제2조)
+    ("을은 실시권을 대여 또는 양도할 수 없다.", "PASS"),
+    ("을은 실시권을 제3자에게 양도할 수 있다.", "REVIEW"),
+])
+def test_product_transfer_is_not_license_transfer(text, status):
+    assert _contract_items(text)["재실시권"]["status"] == status

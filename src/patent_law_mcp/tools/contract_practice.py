@@ -213,6 +213,11 @@ _CANNOT = r"수\s*(?:는|도)?\s*없"
 _NOT = r"(?:는|도)?\s*(?:아니|않|못)"
 
 
+_ACT = r"(?:생산|제조|사용|판매|대여|수입|수출|전시)"
+_PRACTICE_ACTS = _ACT + r"(?:\s*(?:[,·ㆍ‧、/]|및|또는|하거나|하고)\s*" + _ACT + r")*\s*(?:[,·ㆍ‧、/]|및|또는|하거나|하고)\s*양도" \
+    r"|양도(?:\s*(?:[,·ㆍ‧、/]|및|또는|하거나|하고)\s*" + _ACT + r")+"
+
+
 # "금 삼백만원", "일금 일천오백만 원정" — 한글 숫자 금액
 _KO_DIGIT = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
 # '금' 없이 쓴 한 글자('천원', '만 원', '이 원칙')는 단위나 다른 말이므로 금액으로 보지 않는다
@@ -382,8 +387,8 @@ def review_licensing_contract(
         hits = _hits(sents, r"최소\s*실시료|선급\s*(?:기술료|실시료)|계약금")
         if not hits:
             checklist.append(_item(name, "WARNING", "최소실시료 조항이 없습니다."))
-        elif any(re.search(r"면제|감면|(?:납부|부과|징수|받)지\s*" + _NOT, s) for s in hits):
-            checklist.append(_item(name, "REVIEW", "최소실시료를 면제·감면하는 문구가 있습니다.", hits[0]))
+        elif bad := next((s for s in hits if re.search(r"면제|감면|(?:납부|부과|징수|받)지\s*" + _NOT, s)), None):
+            checklist.append(_item(name, "REVIEW", "최소실시료를 면제·감면하는 문구가 있습니다.", bad))
         else:
             # 최소실시료 문장에 처음 나오는 금액·기간을 그 조항의 값으로 본다 (연체료 등 다른 금액과 섞지 않음)
             amounts = next((a for s in hits if (a := _amounts(s))), [])
@@ -415,12 +420,12 @@ def review_licensing_contract(
     hits = [s for s in hits if re.search(r"해지|해제", s)]
     if not hits:
         checklist.append(_item(name, "WARNING", "불실시를 이유로 한 해지 조항이 없습니다."))
-    elif any(re.search(
+    elif bad := next((s for s in hits if re.search(
         r"해[지제]할\s*" + _CANNOT + r"|해[지제]하지\s*" + _NOT
         + r"|해[지제](?:는|를|권은?)?\s*(?:할\s*" + _CANNOT + r"|인정되지|인정하지|허용되지|행사할\s*" + _CANNOT + r"|하지\s*" + _NOT + ")",
         s,
-    ) for s in hits):
-        checklist.append(_item(name, "REVIEW", "불실시해도 해지할 수 없다는 취지의 문구가 있습니다.", hits[0]))
+    )), None):
+        checklist.append(_item(name, "REVIEW", "불실시해도 해지할 수 없다는 취지의 문구가 있습니다.", bad))
     elif (periods := [m for s in hits for m in _durations_months(s, r"\s*(?:이내|안에|내에)")]) and max(periods) > practice["due_diligence_years"] * 12:
         checklist.append(_item(
             name, "REVIEW",
@@ -433,34 +438,37 @@ def review_licensing_contract(
     hits = _hits(sents, r"매출|장부|회계|실사|열람|(?:판매|실시|생산|사업화)\s*실적")
     if not hits:
         checklist.append(_item(name, "WARNING", "매출 보고·장부 열람 조항이 없습니다. 사후 감사 지적 대상이 될 수 있습니다."))
-    elif any(re.search(
+    elif bad := next((s for s in hits if re.search(
         r"의무(?:는|가|를)?\s*(?:지지|부담하지|갖지)?\s*(?:없|아니|않)|의무(?:는|를)?\s*면제|필요(?:가|는)?\s*없|필요하지\s*" + _NOT
         + r"|(?:열람|요구|청구)할\s*" + _CANNOT + r"|(?:제출|보고|공개)하지\s*" + _NOT,
         s,
-    ) for s in hits):
-        checklist.append(_item(name, "REVIEW", "보고·열람 의무를 배제하는 문구가 있습니다.", hits[0]))
-    elif not _hits(hits, r"보고|제출|열람|실사"):
+    )), None):
+        checklist.append(_item(name, "REVIEW", "보고·열람 의무를 배제하는 문구가 있습니다.", bad))
+    elif not (duties := _hits(hits, r"보고|제출|열람|실사")):
         checklist.append(_item(name, "REVIEW", "관련 단어는 있으나 보고·열람 의무 문장을 찾지 못했습니다.", hits[0]))
     else:
-        checklist.append(_item(name, "PASS", "매출 보고 또는 장부 열람 조항이 있습니다.", hits[0]))
+        checklist.append(_item(name, "PASS", "매출 보고 또는 장부 열람 조항이 있습니다.", duties[0]))
 
     name = "재실시권(Sub-license)·양도 제한"
-    hits = _hits(sents, r"재실시|제3자에게\s*(?:실시|양도)|양도")
+    # "특허를 생산·사용·양도할 수 있다"의 양도는 제품을 넘기는 실시행위(특허법 제2조 제3호)이지 실시권 양도가 아니다
+    hits = [
+        s for s in _hits(sents, r"재실시|제3자에게\s*(?:실시|양도)|양도")
+        if re.search(r"재실시|제3자에게\s*(?:실시|양도)|양도", s if re.search(_CANNOT + r"|못|금지|승인|동의", s) else re.sub(_PRACTICE_ACTS, "", s))
+    ]
     if not hits:
         checklist.append(_item(name, "WARNING", "재실시권·양도 제한 조항이 없습니다."))
-    elif any(
-        re.search(r"자유롭게", c)
+    elif bad := next((
+        s for s in hits for c in _clauses(s)
+        if re.search(r"자유롭게", c)
         or re.search(r"(?:승인|동의|허락)(?:은|는|이|가)?\s*(?:필요(?:하지\s*(?:아니|않)|\s*없))", c)
         or (
             re.search(r"(?:승인|동의|허락)\s*(?:없이|(?:을|를)?\s*(?:받지|얻지)\s*(?:아니하고|않고))", c)
             and re.search(r"수\s*있", c)
             and not re.search(_CANNOT, c)
         )
-        for s in hits
-        for c in _clauses(s)
-    ):
-        checklist.append(_item(name, "REVIEW", "승인 없이 재실시·양도를 허용하는 문구가 있습니다.", hits[0]))
-    elif not _hits(hits, r"승인|동의|허락|할\s*수\s*없|하지\s*못|금지|제한"):
+    ), None):
+        checklist.append(_item(name, "REVIEW", "승인 없이 재실시·양도를 허용하는 문구가 있습니다.", bad))
+    elif not (limits := _hits(hits, r"승인|동의|허락|할\s*수\s*없|하지\s*못|금지|제한")):
         checklist.append(_item(
             name, "REVIEW",
             "재실시·양도 조항은 있으나 특허권자(갑)의 승인·동의를 조건으로 하는 제한 문구를 찾지 못했습니다 "
@@ -468,11 +476,13 @@ def review_licensing_contract(
             hits[0],
         ))
     else:
-        checklist.append(_item(name, "PASS", "재실시권·양도 제한 조항이 있습니다.", hits[0]))
+        checklist.append(_item(name, "PASS", "재실시권·양도 제한 조항이 있습니다.", limits[0]))
 
     name = "계약 기간·실시 범위 명시"
     has_term = _hits(sents, r"(?:계약|실시|유효)\s*기간")
-    has_scope = _hits(sents, r"실시\s*(?:지역|범위|분야)|지역|분야")
+    has_scope = _hits(sents, r"실시(?:권)?(?:의)?\s*(?:지역|범위|분야)|지역|분야") or [
+        s for s in _hits(sents, r"대한민국\s*(?:내|영역|영토|전역|전체)|국내(?:에서|에\s*한|로\s*한)") if re.search(r"실시|생산|제조|판매|사용", s)
+    ]
     if has_term and has_scope:
         checklist.append(_item(name, "PASS", "기간과 범위 조항이 있습니다.", has_term[0]))
     else:
@@ -514,8 +524,8 @@ def review_licensing_contract(
         hits = [s for s in _hits(sents, r"등록") if re.search(r"실시권|원부", s)]
         if not hits:
             checklist.append(_item(name, "WARNING", "전용실시권 등록 및 비용 부담 조항이 없습니다 (등록해야 효력 발생)."))
-        elif any(re.search(r"등록(?:을|은|는)?\s*(?:하지\s*" + _NOT + r"|할\s*" + _CANNOT + r"|요하지\s*" + _NOT + r")|등록하지\s*" + _NOT + r"|등록할\s*의무(?:는|가)?\s*없", s) for s in hits):
-            checklist.append(_item(name, "REVIEW", "전용실시권을 등록하지 않는다는 취지의 문구가 있습니다 (등록해야 효력 발생).", hits[0]))
+        elif bad := next((s for s in hits if re.search(r"등록(?:을|은|는)?\s*(?:하지\s*" + _NOT + r"|할\s*" + _CANNOT + r"|요하지\s*" + _NOT + r")|등록하지\s*" + _NOT + r"|등록할\s*의무(?:는|가)?\s*없", s)), None):
+            checklist.append(_item(name, "REVIEW", "전용실시권을 등록하지 않는다는 취지의 문구가 있습니다 (등록해야 효력 발생).", bad))
         else:
             checklist.append(_item(name, "PASS", "등록 관련 조항이 있습니다.", hits[0]))
 
