@@ -105,7 +105,7 @@ Claude > 총판매예정수량 4,500개 × 52,000원 × 0.2 × 3% = 1,404,000원
 | **💰 등록보상**<br>`calculate_registration_compensation` | 특허 50만·실용신안 30만·디자인 20만 원 범위, 동일 발명 1회 (규정 제16조), 별표 1 감액 |
 | **⚖️ 처분 방식**<br>`plan_national_disposal` | 유상·무상 4개 사유 (규정 제10조), 수의계약·경쟁입찰과 예외 7개 (규정 제11조), 계약기간 3년+연장 (시행규칙 제6조), 입찰 공고 30일 전 (제7조), 신청서류·계약서 기재사항 (제8·9조) |
 | **🧮 실시료 산정**<br>`calculate_royalty_estimate` | 총판매예정수량 × 공장도가격 평균 × 점유율 × 기본율 3%(2\~4%), 단위당 실시료, 매각 예정가격 (시행규칙 제11조), 중소기업 재실시 2% (고시 제7조) |
-| **📄 계약**<br>`design_licensing_terms`<br>`review_licensing_contract` | 계약조건 초안 (시행규칙 제11조 산식·최소실시료 300만 원·경쟁입찰), 계약서 필수 조항 점검 |
+| **📄 계약**<br>`design_licensing_terms`<br>`review_licensing_contract` | 계약조건 초안 (시행규칙 제11조 산식·최소실시료 300만 원·경쟁입찰), 계약서 필수 조항·계약기간·자동 연장 문구 점검 |
 | **🔁 무상실시·갱신**<br>`evaluate_unutilized_free_license`<br>`evaluate_exclusive_renewal` | 미활용 특허 무상실시 (고시 제3\~7조), 전용실시 갱신 5개 사유·30일 전 신청 (고시 제10조) |
 | **💵 처분보상**<br>`calculate_disposal_compensation` | 직접비용 공제 후 50% (고시 제11조 제2항), 별표 1 감액, 발명자별 비과세·과세 |
 | **🏢 수탁기관**<br>`get_trustee_obligations` | 분기 실적보고 다음 달 15일 (고시 제18조), 대장 분기 통지 (시행규칙 제13조), 승인·처분결과 통지·만료 후 정산 (고시 제17조, 시행규칙 제12조), 변경 30일 내 통보, 금품 수수 금지, 기여보상금 15% 범위 (규정 제18조) |
@@ -133,7 +133,7 @@ Claude > 총판매예정수량 4,500개 × 52,000원 × 0.2 × 3% = 1,404,000원
 | `parse_raw_patent_text` | 붙여넣은 공보를 명칭·번호·출원인·IPC·초록·청구항으로 분해 |
 | `evaluate_patent_commercialization` | **기술사업화 평가** — 기술성·시장성·사업성 점수·총점·TRL을 고정 양식 보고서로. Claude는 체크리스트에서 원문으로 확인된 항목만 고르고, 점수 합산·V-RAY 사업성 보정·결론 문장은 도구가 계산 (같은 입력 → 같은 점수·양식) |
 | `ground_summary_figures` | 작성한 요약문에서 원문에 근거 없는 효과 수치 걸러내기 |
-| `verify_tech_transfer_scope_match` | 청구항 구성요소와 제품 설명의 키워드·수치 범위 1차 대조 (침해 감정 아님) |
+| `verify_tech_transfer_scope_match` | 청구항 구성요소와 제품 설명의 키워드·수치 범위(함량·온도·시간·pH·치수) 1차 대조 (침해 감정 아님) |
 
 <a id="troubleshooting"></a>
 
