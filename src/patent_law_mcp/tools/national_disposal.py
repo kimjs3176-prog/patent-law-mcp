@@ -152,6 +152,13 @@ def calculate_royalty_estimate(
         if purpose == "license":
             warnings.append("단위당 실시료로 계약하면 매출 보고·정산 조항(판매 수량 확인 방법)을 계약서에 넣으십시오.")
 
+    max_years = pm.section("disposal_procedure")["max_contract_years"]
+    if purpose == "license" and len(annual_sales_quantities or []) > max_years:
+        warnings.append(
+            f"판매예정수량을 {len(annual_sales_quantities or [])}년치 입력했습니다. 실시계약은 {max_years}년 이내가 원칙이고 준비기간·존속기간 만료 임박 사유가 있어야 "
+            f"더 길게 할 수 있습니다 ({art['contract_term']}). 실제 계약기간의 수량만 넣었는지 확인하십시오."
+        )
+
     if purpose == "sale":
         result["sale_price_rule"] = (
             f"매각 예정가격은 존속기간 실시료 추정총액을 기준으로 하고, 이를 정할 수 없으면 유사 특허권등의 매매실례가격을 기준으로 함 "
@@ -192,6 +199,8 @@ def calculate_royalty_estimate(
         conclusion = f"{result['purpose']}은 {total:,}원입니다 ({result['formula']})."
         if purpose == "license" and license_type == "exclusive" and total < pm.section("exclusive_licensing")["minimum_royalty_amount"]:
             conclusion += f" 전용실시 최소실시료 {pm.section('exclusive_licensing')['minimum_royalty_amount']:,}원보다 적으므로 그 이상으로 정해야 합니다."
+        if purpose == "license" and len(annual_sales_quantities or []) > max_years:
+            conclusion += f" 다만 {len(annual_sales_quantities or [])}년치 수량으로 계산했으니, 계약기간 원칙({max_years}년 이내)을 넘겨도 되는 사유가 있는지 확인해야 합니다."
     elif purpose == "sale":
         conclusion = (
             f"실시료 추정총액을 계산할 수 없어 유사 특허 매매실례가격({result['comparable_range']})을 기준으로 정합니다."
@@ -375,6 +384,9 @@ def plan_national_disposal(
         raise ValueError(
             f"존속기간 만료일({patent_expiry_date.isoformat()})이 계약일({contract_start_date.isoformat()})보다 늦지 않아 실시계약을 할 수 없습니다. 날짜를 확인하십시오."
         )
+
+    if contract_start_date is None and patent_expiry_date and patent_expiry_date < today_kst():
+        raise ValueError(f"존속기간이 {patent_expiry_date.isoformat()}에 끝나 처분할 권리가 없습니다. 만료일을 확인하십시오 (지난 계약을 검토하는 것이면 contract_start_date도 입력하십시오).")
 
     # 유상·무상
     if free_ground is not None:

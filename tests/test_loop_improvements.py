@@ -683,3 +683,19 @@ def test_expiry_is_cross_checked_with_google(monkeypatch, anticipated, flagged):
     })
     r = deadlines.check_patent_rights_status("10-1099619", as_of=date(2026, 1, 5))
     assert ("expiry_check" in r) is flagged and ("원출원일" in r["conclusion"]) is flagged
+
+
+def test_royalty_warns_when_years_exceed_contract_limit():
+    from patent_law_mcp.tools.national_disposal import calculate_royalty_estimate
+
+    r = calculate_royalty_estimate([10_000], 0.3, [1000] * 5)
+    assert r["estimated_price_krw"] == 450_000 and "3년 이내" in r["conclusion"] and any("5년치" in w for w in r["warnings"])
+    assert "3년 이내" not in calculate_royalty_estimate([10_000], 0.3, [1000] * 3)["conclusion"]
+    assert "3년 이내" not in calculate_royalty_estimate([10_000], 0.3, [1000] * 5, purpose="sale")["conclusion"]
+
+
+def test_disposal_plan_rejects_expired_patent():
+    from patent_law_mcp.tools.national_disposal import plan_national_disposal
+
+    with pytest.raises(ValueError, match="처분할 권리가 없습니다"):
+        plan_national_disposal("sale", patent_expiry_date=date(2020, 1, 1))
