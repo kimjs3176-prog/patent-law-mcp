@@ -336,3 +336,31 @@ def test_contract_review_reads_cancellation_and_sales_performance_wording():
     assert any(c["status"] == "REVIEW" and "불실시" in c["item"] for c in barred["checklist"])
     unnamed = review_licensing_contract(text.replace("제10-1099619호", ""), "non_exclusive", "national")
     assert any(c["status"] == "WARNING" and "특허번호" in c["comment"] for c in unnamed["checklist"])
+
+
+# ---------------------------------------------------------------- 권리범위 대조: 수치한정
+@pytest.mark.parametrize("claim, spec, expected", [
+    ("0.15~1.0 중량%의 밀가루를 첨가", "밀가루 2 중량%를 첨가", ["범위 밖"]),
+    ("0.15~1.0 중량%의 밀가루를 첨가", "밀가루를 0.5% 첨가", ["범위 안"]),
+    ("쌀가루 50 내지 60 중량%, 물 30 중량% 이하", "쌀가루 55%, 물 35%", ["범위 안", "범위 밖"]),
+    ("침지는 12시간 이상", "침지 600분", ["범위 밖"]),
+    ("밀가루를 1 중량% 미만", "밀가루 1 중량%", ["범위 밖"]),
+    ("0.15~1.0 중량%의 밀가루를 첨가", "소금 2 중량%를 첨가", ["제품 수치 미확인"]),  # 대상이 다르면 비교하지 않음
+    ("상기 단계는 50~80℃에서 수행", "60℃에서 수행", ["제품 수치 미확인"]),
+    ("제1항 내지 제3항 중 3분의 1 이상, 10 분말", "", []),
+    ("5 mg 이상의 분말", "", []),
+])
+def test_numeric_limits_are_compared_only_when_identified(claim, spec, expected):
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    assert [x["result"] for x in compare_limits(claim, spec)] == expected
+
+
+def test_scope_match_flags_out_of_range_value():
+    from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
+
+    claim = "곡물을 분쇄하는 단계; 및 0.15~1.0 중량%의 밀가루를 첨가하고 펀칭하는 단계를 포함하는 떡의 제조방법."
+    out = verify_tech_transfer_scope_match(claim, "곡물을 분쇄하고 밀가루 2 중량%를 첨가하고 펀칭한다")
+    assert out["matched_elements"] == "1/2" and "벗어난" in out["licensing_necessity_evaluation"]
+    ok = verify_tech_transfer_scope_match(claim, "곡물을 분쇄하고 밀가루 0.5 중량%를 첨가하고 펀칭한다")
+    assert ok["matched_elements"] == "2/2"

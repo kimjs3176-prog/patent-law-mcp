@@ -133,7 +133,7 @@ Claude > 총판매예정수량 4,500개 × 52,000원 × 0.2 × 3% = 1,404,000원
 | `parse_raw_patent_text` | 붙여넣은 공보를 명칭·번호·출원인·IPC·초록·청구항으로 분해 |
 | `evaluate_patent_commercialization` | **기술사업화 평가** — 기술성·시장성·사업성 점수·총점·TRL을 고정 양식 보고서로. Claude는 체크리스트에서 원문으로 확인된 항목만 고르고, 점수 합산·V-RAY 사업성 보정·결론 문장은 도구가 계산 (같은 입력 → 같은 점수·양식) |
 | `ground_summary_figures` | 작성한 요약문에서 원문에 근거 없는 효과 수치 걸러내기 |
-| `verify_tech_transfer_scope_match` | 청구항 구성요소와 제품 설명 1차 대조 (침해 감정 아님) |
+| `verify_tech_transfer_scope_match` | 청구항 구성요소와 제품 설명의 키워드·수치 범위 1차 대조 (침해 감정 아님) |
 
 <a id="troubleshooting"></a>
 

@@ -313,7 +313,7 @@ register(
 register(
     verify_tech_transfer_scope_match,
     "verify_tech_transfer_scope_match",
-    "청구항 구성요소와 도입 희망 기업 제품 설명의 키워드 1차 대조 (부정 표현 반영, 침해 감정 아님)",
+    "청구항 구성요소와 도입 희망 기업 제품 설명의 키워드·수치 범위 1차 대조 (부정 표현 반영, 침해 감정 아님)",
 )
 
 # 법제처 국가법령정보 MCP 중계 (특허 업무에 쓰는 도구만) — PATENT_LAW_MCP_LAW_PROXY=off 로 끔

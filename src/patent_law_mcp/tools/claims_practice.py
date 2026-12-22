@@ -11,14 +11,15 @@ from typing import Annotated, Any, Dict, List
 from pydantic import Field
 
 from patent_law_mcp.tools.claim_utils import split_claim_elements
+from patent_law_mcp.tools.numeric_limits import compare_limits
 
 _STOPWORDS = {
     "상기", "포함", "포함하는", "있어서", "특징", "특징으로", "하는", "되는", "및", "또는", "각각", "복수", "복수의",
     "일측", "타측", "구비", "형성", "형성된", "배치", "배치되어", "위한", "위해", "의한", "따라", "통해", "이용",
-    "이용한", "것을", "것", "단계", "부재", "수단", "적어도", "하나", "이상", "이하", "구성", "구성된",
+    "이용한", "것을", "것", "단계", "부재", "수단", "적어도", "하나", "이상", "이하", "구성", "구성된", "기준", "중량", "내지",
 }
 _JOSA = ("으로부터", "에서의", "으로서", "으로써", "로부터", "에서", "에게", "으로", "로서", "로써", "부터", "까지",
-         "와의", "과의", "하는", "되는", "하여", "되어", "하고", "되고", "을", "를", "이", "가", "은", "는", "의",
+         "와의", "과의", "하는", "되는", "하여", "되어", "하고", "되고", "된", "한", "을", "를", "이", "가", "은", "는", "의",
          "에", "와", "과", "로", "도", "만")
 _STOPWORDS |= {
     "the", "said", "and", "or", "of", "to", "for", "with", "from", "into", "onto", "on", "in", "at", "by", "an",
@@ -58,6 +59,8 @@ def _stem(token: str) -> str:
 def _keywords(element: str) -> List[str]:
     out: List[str] = []
     for tok in re.findall(r"[가-힣A-Za-z0-9]{2,}", element):
+        if tok.isdigit():
+            continue  # 수치는 compare_limits가 단위·대상과 함께 비교한다
         single = _single_syllable(tok)
         stem = single or _stem(tok)
         if (len(stem) >= 2 or single) and stem not in _STOPWORDS and tok.lower() not in _STOPWORDS and stem not in out:
@@ -99,10 +102,13 @@ def verify_tech_transfer_scope_match(
         states = {k: _present(k, spec) for k in keywords}
         present = [k for k, s in states.items() if s == "present"]
         negated = [k for k, s in states.items() if s == "negated"]
+        limits = compare_limits(element, target_product_spec)
         need = max(1, math.ceil(len(keywords) / 2))
 
         if negated:
             status, matched = "명시적 부정 (확인 필요)", False
+        elif any(x["result"] == "범위 밖" for x in limits):
+            status, matched = "수치 범위 밖 (확인 필요)", False
         elif keywords and len(present) >= need:
             status, matched = "키워드 대응 (구성 충족 확인 필요)", True
         elif present:
@@ -115,11 +121,14 @@ def verify_tech_transfer_scope_match(
             "keywords": keywords,
             "matched_keywords": present,
             "negated_keywords": negated,
+            **({"numeric_limits": limits} if limits else {}),
             "company_product_status": status,
             "is_matched": matched,
         })
 
     matched_count = sum(r["is_matched"] for r in results)
+    outside = [f"{x['claim_limit']} ↔ 제품 {x['product_value']}" for e in results for x in e.get("numeric_limits", []) if x["result"] == "범위 밖"]
+    unknown_limits = [x["claim_limit"] for e in results for x in e.get("numeric_limits", []) if x["result"] != "범위 밖" and x["result"] != "범위 안"]
     partial = any(r["company_product_status"].startswith("부분") for r in results)
     if matched_count == len(results):
         verdict = (
@@ -134,12 +143,17 @@ def verify_tech_transfer_scope_match(
     else:
         verdict = "제품 설명에서 청구항 구성요소가 확인되지 않습니다. 대상 특허나 도입 범위를 다시 검토하십시오."
 
+    if outside:
+        verdict = f"제품 수치가 청구항 범위를 벗어난 구성이 있습니다: {'; '.join(outside)}. 균등 여부는 별도로 검토하십시오. " + verdict
+    if unknown_limits:
+        verdict += f" 제품에서 확인할 수치: {', '.join(unknown_limits)}."
+
     return {
         "claimed_subject_matter": subject or "미확인",
         "verified_elements": results,
         "matched_elements": f"{matched_count}/{len(results)}",
         "licensing_necessity_evaluation": verdict,
-        "method_note": "키워드 대조이며 동의어·상위개념·균등물은 판단하지 못합니다. 부정 표현('~없이', '~미적용')은 불일치로 봅니다.",
+        "method_note": "키워드와 수치 대조이며 동의어·상위개념·균등물은 판단하지 못합니다. 수치는 대상(예: 밀가루)과 단위가 함께 적힌 경우만 비교합니다. 부정 표현('~없이', '~미적용')은 불일치로 봅니다.",
         "disclaimer": "기술이전 상담용 1차 검토 자료이며, 침해 여부 판단은 변리사 감정을 거쳐야 합니다.",
     }
 
