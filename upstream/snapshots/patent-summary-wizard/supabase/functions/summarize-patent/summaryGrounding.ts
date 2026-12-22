@@ -10,7 +10,7 @@ export interface GroundingSource {
   description?: string;
 }
 
-/** 효과 수치를 검사하는 섹션(발명요약·농산업활용·상용화전망). 기술분야·관련시장 동향은 제외한다. */
+/** 모든 기술 설명의 효과 수치를 검사한다. 별도 검증하는 시장 수치는 제외한다. */
 const EFFECT_SECTION_RE = /(^##[ \t]*(?:기술\s*분야|발명\s*요약|농산업\s*활용|상용화\s*전망)[^\n]*\n)([\s\S]*?)(?=^##\s|$(?![\s\S]))/gm;
 
 const NUM = String.raw`\d+(?:[.,]\d+)*`;
@@ -79,6 +79,40 @@ function contextualSupport(range: string, unit: string, sentence: string, src: G
   });
 }
 
+const EFFECT_DIRECTIONS = [
+  /절감|감소|감축|저감|단축|줄|낮|하락|축소|경감/,
+  /향상|증가|증대|개선|높|늘|상승|제고/,
+  /방지|억제|완화/,
+];
+
+/** Qualitative support still needs the same metric and effect direction. */
+function qualitativeSupport(sentence: string, predicate: string, src: GroundingSource | null | undefined): boolean {
+  const terms = metricTerms(sentence);
+  const direction = EFFECT_DIRECTIONS.find((pattern) => pattern.test(predicate));
+  return !!direction && sentences(sourceText(src)).some((excerpt) =>
+    direction.test(excerpt) && metricTerms(excerpt).some((term) => terms.includes(term)));
+}
+
+// Only rewrite the predicate attached to a rejected figure, never unrelated clauses or particles.
+const PREDICATE = String.raw`(\**\s*)(${EFFECT_VERB}[가-힣]*(?:\s+수\s+있[가-힣]*)?)`;
+function softenPredicate(predicate: string, supported: boolean): string {
+  const stem = predicate.match(new RegExp(`^${EFFECT_VERB}`))?.[0] ?? predicate;
+  const action = stem === "줄" ? "줄이" : stem === "높" ? "높이" : stem === "낮" ? "낮추" : stem === "늘" ? "늘리" : stem + "하";
+  const question = action.endsWith("하") ? action.slice(0, -1) + "하는지" : action + "는지";
+  // Keeping source-supported qualitative wording does not add magnitude (e.g. 'significant').
+  if (supported) return predicate;
+  // A bare effect noun modifies the following noun (절감 효과), not a sentence ending.
+  if (predicate === stem) return question + " 확인이 필요한";
+  // Preserve adjective direction and grammatical role (높은 수율 / 낮아 후속 처리가…).
+  const adjective = /^(높|낮)(?:은|아)$/.exec(predicate);
+  if (adjective) return adjective[1] + "은지" + (predicate.endsWith("은") ? " 확인이 필요한" : "는 확인이 필요해");
+  if (/(?:며|면서)$/.test(predicate)) return question + "는 확인이 필요하며";
+  if (/고$/.test(predicate)) return question + "는 확인이 필요하고";
+  if (/(?:은|는|된|한|할|될|일)$/.test(predicate)) return question + " 확인이 필요한";
+  if (/(?:해|하여|되어|시켜|줄어|늘어나)$/.test(predicate)) return question + "는 확인이 필요해";
+  return question + "는 확인이 필요하다";
+}
+
 const OTHER_EFFECT_FIGURE_RE = new RegExp(String.raw`(?:약\s*|최대\s*|평균\s*)?(${RANGE})\s*(시간|분|초|일|개월|년|회|원|kWh|킬로와트시)\s*${QUALIFIER}?\s*(?:의\s*)?(?=\**\s*${EFFECT_VERB})`, "g");
 const REVERSE_EFFECT_RE = new RegExp(String.raw`(${EFFECT_VERB}[가-힣]*\s*(?:효과|율|률)?\s*(?:은|는|이|가|:)?\s*)(?:약\s*)?(${RANGE})\s*(%|배)`, "g");
 
@@ -92,7 +126,7 @@ function cleanup(body: string): string {
 }
 
 /**
- * 발명요약·농산업활용·상용화전망에서 원문에 없는 효과 수치(%, 배)를 빼고 정성 표현으로 바꾼다.
+ * 효과 수치만 완화하고 비수치 설명·문단·용도 표시를 보존한다.
  * 원문을 알 수 없으면(빈 원문) 판단하지 않고 그대로 둔다.
  */
 export function stripUnsupportedEffectFigures(summary: string, src: GroundingSource | null | undefined): string {
@@ -102,42 +136,35 @@ export function stripUnsupportedEffectFigures(summary: string, src: GroundingSou
     // Split only at sentence endings, not decimal points. Keep every original separator.
     const outBody = sentences(body).map((sentence: string) => {
     let changed = false;
-    let out = sentence.replace(EFFECT_FIGURE_RE, (full: string, range: string, unit: string) => {
+    let out = sentence.replace(new RegExp(EFFECT_FIGURE_RE.source + PREDICATE, "g"), (full: string, range: string, unit: string, gap: string, predicate: string) => {
       if (src && contextualSupport(range, unit, sentence, src)) return full;
       changed = true;
-      return "";
+      return gap + softenPredicate(predicate, qualitativeSupport(sentence, predicate, src));
     });
     out = out.replace(CEILING_RE, (full: string, range: string, bold: string, josa: string) => {
       if (src && contextualSupport(range, "%", sentence, src)) return full;
       changed = true;
-      return `확인되지 않은 수준${bold}${josa === "로" ? "으로" : josa}`;
+      return `검증이 필요한 수준${bold}${josa === "로" ? "으로" : josa}`;
     });
     out = out.replace(FLOOR_NOUN_RE, (full: string, range: string) => {
       if (src && contextualSupport(range, "%", sentence, src)) return full;
       changed = true;
       return "검증이 필요한 ";
     });
-    out = out.replace(OTHER_EFFECT_FIGURE_RE, (full: string, range: string, unit: string) => {
+    out = out.replace(new RegExp(OTHER_EFFECT_FIGURE_RE.source + PREDICATE, "g"), (full: string, range: string, unit: string, gap: string, predicate: string) => {
       const supported = sentences(sourceText(src)).some((excerpt) => {
         const figure = new RegExp(`${range.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*${unit}`);
         return figure.test(excerpt) && new RegExp(EFFECT_VERB).test(excerpt) && metricTerms(excerpt).some((term) => metricTerms(sentence).includes(term));
       });
       if (supported) return full;
       changed = true;
-      return "";
+      return gap + softenPredicate(predicate, qualitativeSupport(sentence, predicate, src));
     });
-    out = out.replace(REVERSE_EFFECT_RE, (full: string, prefix: string, range: string, unit: string) => {
+    out = out.replace(new RegExp(REVERSE_EFFECT_RE.source + "(?:이다|다)?", "g"), (full: string, prefix: string, range: string, unit: string) => {
       if (src && contextualSupport(range, unit, sentence, src)) return full;
       changed = true;
-      return prefix + "추가 검증 필요";
+      return prefix + "정량 확인이 필요하다";
     });
-    // With no matching metric in the source, even a qualitative improvement is unverified.
-    if (changed) {
-      // Do not turn an invented percentage into an equally invented 'significant' improvement.
-      const labels = sentence.match(/^\s*\*\*(?:청구항 명시 용도|명세서 일반 용도):[^*]+\*\*\.\s*/)?.[0] ?? "";
-      const metric = metricTerms(sentence)[0];
-      return `${sentence.startsWith(" ") ? " " : ""}${labels}${metric ? `${metric} 관련 효과는` : "해당 효과는"} 원문에 정량 근거가 없어 추가 검증이 필요하다.${sentence.endsWith("\n") ? "\n" : " "}`;
-    }
     return changed ? cleanup(out) : sentence;
     }).join("");
     return heading + outBody;

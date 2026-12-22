@@ -98,6 +98,10 @@ def parse(root):
 _ADDR = re.compile(r"(특별시|광역시|특별자치|[가-힣]+도\s|[가-힣]+시\s|[가-힣]+군\s|[가-힣]+구\s|[가-힣\d]+(로|길)\s*\d|번지|\d+-\d+|[가-힣]+(읍|면|동)\s|\b\d{5}\b)")
 _CORP = re.compile(r"[(（]\s*(?:주|재|사|유|학|합)\s*[)）]|㈜")  # (주)한국바이오 is a name, not an address tail
 _CODE = re.compile(r"\(\s*(\d{2})\s*\)")
+# a foreign holder's address line starts with its country: "미국 캘리포니아 94043 …" is no second holder
+_COUNTRY = re.compile(r"(미국|미합중국|일본국|일본|중국|중화인민공화국|대만|독일|독일연방공화국|영국|프랑스|스위스|네덜란드|이탈리아|스페인|"
+                      r"캐나다|호주|오스트레일리아|벨기에|덴마크|스웨덴|핀란드|노르웨이|오스트리아|이스라엘|싱가포르|인도)\s")
+_ORG = re.compile(r"(원|청|청장|대학교|대학|공사|공단|재단|재단법인|센터|연구소|연구원|협회|조합|회사|주식회사|군청|시청|도청)$")
 
 
 def holders_from_text(txt):
@@ -114,12 +118,16 @@ def holders_from_text(txt):
         names = []
         for line in re.split(r"\n+", block):
             line = re.sub(r"\s+", " ", line).strip(" ,;")
-            if not line or (line[0] in "(（0123456789" and not _CORP.match(line)):  # a wrapped address tail, a postcode
+            if not line or (line[0] in "(（" and not _CORP.match(line)) or re.match(r"\d[\d\-]*(\s|$)", line):
+                continue  # a wrapped address tail, a postcode (a name may start with a digit: 3M …)
+            if _COUNTRY.match(line):  # a foreign holder's address
                 continue
             if " " not in line:  # one word: a name, even one ending like an address (경기도, 대구광역시, 김영동)
                 cut = None
             else:  # an address line, or a name with its address on the same line
                 cut = _ADDR.search(line + " ", len(_CORP.match(line).group(0)) if _CORP.match(line) else 0)
+            if cut and cut.start() == 0 and _ORG.search(line) and not _ADDR.search(line + " ", cut.end()):
+                cut = None  # 충청남도 농업기술원: a province's institute, not an address (an address goes on: 예산군 …)
             line = (line[:cut.start()] if cut else line).strip(" ,;")
             if line and len(line) <= 60 and line not in names:
                 names.append(line)

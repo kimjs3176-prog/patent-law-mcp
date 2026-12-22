@@ -6,11 +6,12 @@
   KIPRIS 키가 있으면 확인된 출원번호로 KIPRIS 공식 서지를 이어서 조회합니다.
 - 어느 경로로도 확인하지 못하면 다른 특허나 가상 데이터를 대신 돌려주지 않고 found=False와 사유를 반환합니다.
 
-KIPRIS 응답 구조는 patent-video-skill/scripts/kipris.py의 parse()와 같은 경로를 사용합니다.
+KIPRIS 응답 구조는 patent-video-skill/toolkit/scripts/kipris.py의 parse()와 같은 경로를 사용합니다.
 """
 
 import re
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -50,7 +51,17 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
     auto 판정: 7·9자리 → 등록번호, 13자리 → 출원번호.
     13자리 공개번호(10-YYYY-NNNNNNN)는 출원번호와 형식이 같으므로 number_type="publication"으로 지정해야 합니다.
     """
-    raw = re.sub(r"[\s\-제호]", "", identifier.strip().upper())
+    text = unicodedata.normalize("NFKC", identifier).strip().upper()  # 전각 숫자도 읽는다
+    if re.search(r"PCT\s*/", text):
+        raise ValueError(f"'{identifier}'은(는) 국제출원번호라 조회할 수 없습니다. 국제공개번호(예: WO 2020/123456)나 국내 출원·등록번호를 입력하십시오.")
+    if number_type == "auto":
+        # "공개번호 10-2011-0091428"처럼 종류를 함께 적으면 그 종류로 본다 — 출원번호와 형식이 같아 숫자만으로는 다른 특허를 찾게 된다
+        labels = {kind for word, kind in (("출원", "application"), ("등록", "registration"), ("공개", "publication")) if word in re.sub(r"출원\s*공개", "공개", text)}
+        if len(labels) == 1:
+            number_type = labels.pop()  # type: ignore[assignment]
+        elif re.search(r"(?<!\d)10-\d{7}-\d{4}(?!\d)", text):
+            number_type = "registration"  # 등록원부 표기 10-1099619-0000
+    raw = re.sub(r"[\s\-제호]", "", text)
     m = re.fullmatch(r"KR(\d+)([AB]\d?)", raw)
     if m:
         digits, kind_code = m.groups()
@@ -78,7 +89,11 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
             raise ValueError(f"'{identifier}'은(는) 인식할 수 없는 번호 형식입니다. 예: 10-2010-0062402(출원), 10-1070281(등록)")
 
     if len(digits) in (9, 13) and digits.startswith("20"):
-        raise ValueError("실용신안(20-)은 지원하지 않습니다. 특허(10-) 번호를 입력하십시오.")
+        raise ValueError("실용신안(20-)은 지원하지 않습니다. 특허(10-) 번호를 입력하십시오. "
+                         "실용신안의 존속기간·등록료는 출원일과 등록일을 넣어 calculate_annuity_schedule(right_type='utility_model')로 계산할 수 있습니다.")
+
+    if len(digits) == 9 and digits.startswith("30"):
+        raise ValueError("디자인(30-)은 지원하지 않습니다. 특허(10-) 번호를 입력하십시오.")
 
     if number_type == "registration":
         if len(digits) == 7:
@@ -228,7 +243,7 @@ class KiprisKeyError(LookupError):
 
 
 # KIPRIS는 오류도 HTTP 200과 <successYN>N</successYN>로 답한다. 아래 resultCode는 인증키·호출 한도 오류다.
-# 포팅 원본: patent-video-skill/scripts/kipris.py (_KEY_CODES, _KEY_MSG, api_check)
+# 포팅 원본: patent-video-skill/toolkit/scripts/kipris.py (_KEY_CODES, _KEY_MSG, api_check)
 _KEY_CODES = {"20", "21", "22", "30", "31", "32", "33"}
 _KEY_MSG = re.compile(r"KEY|LIMITED_NUMBER|ACCESS_DENIED|EXPIRED|UNREGISTERED_IP|UNSIGNED|서비스\s*키|인증\s*키|트래픽|한도", re.I)
 KEY_ERROR_HELP = ("커넥터 요청 헤더 x-api-key에 넣은 본인 KIPRIS 키(로컬 실행은 KIPRIS_API_KEY)가 맞는지, "
@@ -321,6 +336,27 @@ def fetch_from_kipris_api(application_digits: str, service_key: str) -> Tuple[Op
 
 
 # ---------------------------------------------------------------- 통합 조회
+def history_facts(events: List[Dict[str, str]]) -> Dict[str, Any]:
+    """Google Patents 이력에서 같은 출원의 등록·공개번호, 등록 이력일, 권리 이전 기록을 뽑습니다 (비공식 자료)."""
+    facts: Dict[str, Any] = {}
+    transfers = []
+    for ev in events:
+        title, day = ev.get("title", ""), ev.get("date", "")
+        if m := re.fullmatch(r"Publication of KR10(\d{7})B\d", title):
+            facts["register_number"] = f"10-{m.group(1)}"
+        elif m := re.fullmatch(r"Publication of KR(?:10)?((?:19|20)\d{2})(\d{7})A", title):
+            facts["publication_number"] = f"10-{m.group(1)}-{m.group(2)}"
+        elif title == "Application granted":
+            facts["granted_event_date"] = day
+        elif m := re.match(r"Assigned to\s+(.+)", title):
+            transfers.append({"date": day, "to": m.group(1).strip()})
+    if transfers:
+        facts["transfers"] = sorted(transfers, key=lambda t: t["date"])
+    if facts:
+        facts["note"] = "Google Patents 이력에서 읽은 값입니다. 등록 이력일은 등록공고일일 수 있고 권리 이전은 지분 일부일 수 있으니 등록원부로 확인하십시오."
+    return facts
+
+
 def fetch_patent_smart(
     patent_identifier: Annotated[str, Field(min_length=5, max_length=40)],
     number_type: NumberType = "auto",
@@ -332,7 +368,7 @@ def fetch_patent_smart(
         patent_identifier: 특허번호 (예: "10-1070281", "10-2010-0062402", "KR101070281B1",
             해외: "US10000000B2", "US 2020/0123456", "EP1000000B1", "WO 2020/123456")
         number_type: 번호 종류 ("auto", "application"(출원), "registration"(등록), "publication"(공개)).
-            auto는 7·9자리를 등록번호, 13자리를 출원번호로 봅니다. 13자리 공개번호는 "publication"으로 지정하십시오.
+            auto는 7·9자리를 등록번호, 13자리를 출원번호로 봅니다. 13자리 공개번호는 "공개번호 10-2011-0091428"처럼 적거나 "publication"으로 지정하십시오.
         refresh: True면 캐시를 무시하고 다시 조회
 
     출원번호 조회에는 KIPRIS Plus 인증키(환경변수 KIPRIS_API_KEY)가 필요합니다.
@@ -398,10 +434,12 @@ def fetch_patent_smart(
     data.pop("_check", None)
     data.pop("_meta_numbers", None)
     applicants = data.get("applicants") or []
+    history = history_facts(data.get("events") or [])
     result = {
         "found": True,
         "requested": requested,
         **data,
+        **({"history": history} if history else {}),
         "applicant": ", ".join(applicants) if applicants else "미확인",
         "ipc_code": (data.get("ipc_codes") or [""])[0],
         "attempts": attempts,

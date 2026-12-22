@@ -13,13 +13,14 @@
 import calendar
 from datetime import date, timedelta
 from fractions import Fraction
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 
 from pydantic import Field
 
+from patent_law_mcp.dates import KDate
 from patent_law_mcp.config import today_kst
 from patent_law_mcp.answer import day_text, days_left_text, lead
-from patent_law_mcp.tools.deadlines import adjust_for_holidays, holiday_name
+from patent_law_mcp.tools.deadlines import adjust_for_holidays, holiday_name, period_end
 from patent_law_mcp.policies.policy_manager import PolicyManager, policy_for, policy_manager
 from patent_law_mcp.tools.employee_invention_practice import (
     InventorShare, ReductionGround, apply_compensation_reduction, allocate_pool, share_percent, validate_shares,
@@ -151,6 +152,13 @@ def calculate_royalty_estimate(
         if purpose == "license":
             warnings.append("단위당 실시료로 계약하면 매출 보고·정산 조항(판매 수량 확인 방법)을 계약서에 넣으십시오.")
 
+    max_years = pm.section("disposal_procedure")["max_contract_years"]
+    if purpose == "license" and len(annual_sales_quantities or []) > max_years:
+        warnings.append(
+            f"판매예정수량을 {len(annual_sales_quantities or [])}년치 입력했습니다. 실시계약은 {max_years}년 이내가 원칙이고 준비기간·존속기간 만료 임박 사유가 있어야 "
+            f"더 길게 할 수 있습니다 ({art['contract_term']}). 실제 계약기간의 수량만 넣었는지 확인하십시오."
+        )
+
     if purpose == "sale":
         result["sale_price_rule"] = (
             f"매각 예정가격은 존속기간 실시료 추정총액을 기준으로 하고, 이를 정할 수 없으면 유사 특허권등의 매매실례가격을 기준으로 함 "
@@ -163,6 +171,10 @@ def calculate_royalty_estimate(
                 result["basis"] = f"{art['sale_price_basis']} 제2호 — 유사 특허권등 매매실례가격 (대표값 선택 근거는 별도 기록)"
             else:
                 warnings.append(f"실시료 추정총액도 매매실례가격도 없으면 지식재산처장이 발명기관의 장과 협의하여 정합니다 ({art['royalty_estimation']} 제4항).")
+        elif comparable_sale_prices_krw:
+            warnings.append(
+                f"입력한 매매실례가격은 쓰지 않았습니다. 실시료 추정총액을 계산할 수 있으면 그 금액이 기준입니다 ({art['sale_price_basis']} 제1호)."
+            )
         result["procedure"] = f"매각은 경쟁입찰이 원칙입니다 ({art['exclusive_competitive_bidding']})."
 
     if purpose == "license" and license_type == "exclusive":
@@ -187,6 +199,8 @@ def calculate_royalty_estimate(
         conclusion = f"{result['purpose']}은 {total:,}원입니다 ({result['formula']})."
         if purpose == "license" and license_type == "exclusive" and total < pm.section("exclusive_licensing")["minimum_royalty_amount"]:
             conclusion += f" 전용실시 최소실시료 {pm.section('exclusive_licensing')['minimum_royalty_amount']:,}원보다 적으므로 그 이상으로 정해야 합니다."
+        if purpose == "license" and len(annual_sales_quantities or []) > max_years:
+            conclusion += f" 다만 {len(annual_sales_quantities or [])}년치 수량으로 계산했으니, 계약기간 원칙({max_years}년 이내)을 넘겨도 되는 사유가 있는지 확인해야 합니다."
     elif purpose == "sale":
         conclusion = (
             f"실시료 추정총액을 계산할 수 없어 유사 특허 매매실례가격({result['comparable_range']})을 기준으로 정합니다."
@@ -294,15 +308,23 @@ DisposalType = Literal["non_exclusive", "exclusive", "sale"]
 Handler = Literal["kipo", "trustee"]
 
 
+def _earliest_bid_date(today: date, notice_by: Callable[[date], date]) -> date:
+    """오늘(휴일이면 다음 업무일) 공고할 때 안전한 가장 이른 입찰일. 입찰일도 업무일로 잡습니다."""
+    day = today
+    while notice_by(day) < today or holiday_name(day) is not None:
+        day += timedelta(days=1)
+    return day
+
+
 def plan_national_disposal(
     disposal_type: DisposalType,
     free_ground: Annotated[Optional[int], Field(ge=1, le=4)] = None,
     private_contract_exception: Annotated[Optional[int], Field(ge=1, le=7)] = None,
     handled_by: Handler = "kipo",
-    contract_start_date: Optional[date] = None,
-    patent_expiry_date: Optional[date] = None,
+    contract_start_date: Optional[KDate] = None,
+    patent_expiry_date: Optional[KDate] = None,
     preparation_years: Annotated[int, Field(ge=0, le=10)] = 0,
-    bid_date: Optional[date] = None,
+    bid_date: Optional[KDate] = None,
     applicant_type: Literal["corporation", "individual", "no_business_registration"] = "corporation",
 ) -> Dict[str, Any]:
     """국유특허 처분 방식(유상·무상, 수의계약·경쟁입찰), 계약기간 상한, 입찰 공고 기한, 제출·확인 서류를 판정합니다.
@@ -362,6 +384,9 @@ def plan_national_disposal(
         raise ValueError(
             f"존속기간 만료일({patent_expiry_date.isoformat()})이 계약일({contract_start_date.isoformat()})보다 늦지 않아 실시계약을 할 수 없습니다. 날짜를 확인하십시오."
         )
+
+    if contract_start_date is None and patent_expiry_date and patent_expiry_date < today_kst():
+        raise ValueError(f"존속기간이 {patent_expiry_date.isoformat()}에 끝나 처분할 권리가 없습니다. 만료일을 확인하십시오 (지난 계약을 검토하는 것이면 contract_start_date도 입력하십시오).")
 
     # 유상·무상
     if free_ground is not None:
@@ -464,23 +489,40 @@ def plan_national_disposal(
         if patent_expiry_date and end > patent_expiry_date:
             end = patent_expiry_date
             reasons.append(f"존속기간 만료일({patent_expiry_date.isoformat()})을 넘길 수 없으므로 만료일로 제한")
-        term.update({"contract_start_date": contract_start_date.isoformat(), "latest_end_date": end.isoformat(), "extensions": reasons})
+        # 계약기간이 시작일 0시부터면 시작일을 넣어 세므로(민법 제157조 단서) 응당일 전날이 만 3년이다
+        safe_end = end if end == patent_expiry_date else end - timedelta(days=1)
+        term.update({
+            "contract_start_date": contract_start_date.isoformat(),
+            "latest_end_date": end.isoformat(),
+            "recommended_end_date": safe_end.isoformat(),
+            "extensions": reasons,
+        })
+        if safe_end != end:
+            term["note"] = ("latest_end_date는 시작일을 빼고 센 날, recommended_end_date는 시작일을 넣어 센 날입니다. "
+                            "계약기간이 시작일 0시부터면 시작일도 기간에 들어가므로(민법 제157조 단서) recommended_end_date로 정하면 어느 해석으로도 한도를 넘지 않습니다.")
     if preparation_years and preparation_years < proc["preparation_extension_min_years"]:
         warnings.append(f"준비기간이 {proc['preparation_extension_min_years']}년 미만이면 연장 사유가 아닙니다.")
 
+    def safe_notice_date(bid_day: date) -> date:
+        """입찰일을 빼고 거꾸로 세어 만 30일을 확보하고, 휴일이면 앞선 업무일로 당긴 공고일."""
+        day = bid_day - timedelta(days=proc["bid_notice_days"] + 1)
+        while holiday_name(day) is not None:
+            day -= timedelta(days=1)
+        return day
+
+    today = today_kst()
     bid: Optional[Dict[str, Any]] = None
     if competitive and bid_date:
         days = proc["bid_notice_days"]
         literal = bid_date - timedelta(days=days)
         # 민법 제157조식 역산(입찰일 불산입)이면 공고일과 입찰일 사이에 만 30일이 있어야 하므로 하루 더 앞선다.
         # 거꾸로 세는 기간은 공휴일이라고 뒤로 미룰 수 없으므로, 공휴일이면 그 전 업무일로 앞당긴다.
-        safe = bid_date - timedelta(days=days + 1)
-        while holiday_name(safe) is not None:
-            safe -= timedelta(days=1)
+        safe = safe_notice_date(bid_date)
         bid = {
             "bid_date": bid_date.isoformat(),
             "notice_deadline": literal.isoformat(),
             "recommended_notice_by": safe.isoformat(),
+            **({"earliest_feasible_bid_date": feasible.isoformat()} if (feasible := _earliest_bid_date(today, safe_notice_date) if safe < today else None) else {}),
             "note": f"시행규칙 제7조 '입찰일 {days}일 전까지' — notice_deadline은 입찰일에서 {days}일을 뺀 날, "
                     "recommended_notice_by는 입찰일을 빼고 거꾸로 세어 만 30일을 확보하고 공휴일·토요일을 피한 날입니다. 늦어도 recommended_notice_by까지 공고하면 어느 해석으로도 안전합니다.",
         }
@@ -493,11 +535,18 @@ def plan_national_disposal(
     else:
         conclusion = f"{label}은 {paid_text}·{'경쟁입찰로' if competitive else '수의계약으로'} 진행합니다."
     if term.get("latest_end_date"):
-        conclusion += f" 계약기간은 {day_text(date.fromisoformat(term['latest_end_date']))}까지 정할 수 있습니다."
+        conclusion += f" 계약기간 종료일은 {day_text(date.fromisoformat(term['recommended_end_date']))} 이전으로 정하십시오."
     elif disposal_type != "sale":
         conclusion += f" 계약기간은 {proc['max_contract_years']}년 이내가 원칙입니다."
     if bid:
-        conclusion += f" 입찰 공고는 {day_text(date.fromisoformat(bid['recommended_notice_by']))}까지 하면 안전합니다."
+        notice_by = date.fromisoformat(bid["recommended_notice_by"])
+        if "earliest_feasible_bid_date" in bid:
+            conclusion += (
+                f" 아직 공고하지 않았다면 입찰일을 늦춰야 합니다: {bid_date.isoformat()} 입찰의 안전한 공고일({day_text(notice_by)})이 지났고, "
+                f"오늘 공고하면 입찰은 {day_text(date.fromisoformat(bid['earliest_feasible_bid_date']))}부터 가능합니다."
+            )
+        else:
+            conclusion += f" 입찰 공고는 {day_text(notice_by)}까지 하면 안전합니다."
     assumptions = [
         "수의계약 예외 사유가 없다고 보았습니다. 해당 사유가 있으면 수의계약으로 할 수 있습니다." if competitive else None,
         "무상 처분 사유가 없다고 보았습니다." if free_ground is None else None,
@@ -524,9 +573,9 @@ def plan_national_disposal(
 
 # ---------------------------------------------------------------- 수탁기관 업무
 def get_trustee_obligations(
-    as_of: Optional[date] = None,
-    contract_end_dates: Annotated[Optional[List[date]], Field(max_length=200)] = None,
-    organization_change_date: Optional[date] = None,
+    as_of: Optional[KDate] = None,
+    contract_end_dates: Annotated[Optional[List[KDate]], Field(max_length=200)] = None,
+    organization_change_date: Optional[KDate] = None,
     disposal_income_krw: Annotated[Optional[int], Field(ge=0)] = None,
 ) -> Dict[str, Any]:
     """국유특허 수탁기관의 정기 보고·통지 기한과 처분 건별 의무를 정리합니다.
@@ -623,13 +672,19 @@ def get_trustee_obligations(
 def guide_national_dispute(
     case_type: Literal["trial", "litigation"],
     trial_lost: bool = False,
+    decision_served_date: Optional[KDate] = None,
 ) -> Dict[str, Any]:
     """국유특허(국가 명의 등록 산업재산권)에 심판이 청구되거나 특허법원 소송이 생겼을 때의 대응 절차를 안내합니다.
 
     Args:
         case_type: "trial"(특허심판) 또는 "litigation"(특허법원 전속관할 소송)
         trial_lost: 심결에서 패소했으면 True (소 제기 여부 협의 단계 안내)
+        decision_served_date: 심결 등본을 송달받은 날. 주면 소 제기 기한(30일, 불변기간)을 계산
     """
+    if decision_served_date and (case_type != "trial" or not trial_lost):
+        raise ValueError("decision_served_date는 case_type='trial', trial_lost=true(심결 패소)일 때만 입력하십시오.")
+    if decision_served_date and decision_served_date > today_kst():
+        raise ValueError(f"송달일({decision_served_date.isoformat()})이 오늘보다 뒤입니다. 날짜를 확인하십시오.")
     pm = _national()
     art = pm.articles
     if case_type == "trial":
@@ -653,11 +708,28 @@ def guide_national_dispute(
             "대리인 보수는 예산 범위에서 「변호사 보수 규정」 준용 (고시 제24조 제2항)",
         ]
         basis = art["litigation_procedure"]
+    schedule: Optional[Dict[str, Any]] = None
     if case_type == "litigation":
         conclusion = "발명기관의 장이 소송을 수행하고, 진행 상황을 지식재산처장에게 알립니다."
     elif trial_lost:
         conclusion = "심결 등본을 송달받은 날부터 30일(불변기간) 안에 소를 제기해야 하므로, 지식재산처장과 발명기관의 장이 바로 소 제기 여부를 협의해야 합니다."
+        if decision_served_date:
+            nominal = period_end(decision_served_date, days=30)
+            due = adjust_for_holidays(nominal)["date"]
+            schedule = {
+                "decision_served_date": decision_served_date.isoformat(), "nominal_end": nominal.isoformat(), "deadline": due.isoformat(),
+                "basis": "특허법 제186조 제3항·제4항, 말일이 토요일·공휴일이면 다음 날 (민법 제161조)",
+                "note": "불변기간이라 하루라도 지나면 소를 낼 수 없습니다. 말일을 기다리지 말고, 심결문의 부가기간 지정 여부도 확인하십시오 (특허법 제186조 제5항).",
+            }
+            if due < today_kst():
+                conclusion = (f"소 제기 기한({day_text(due)})이 지났습니다. 부가기간 지정이나 추후보완 사유가 있는지 바로 확인하십시오.")
+            else:
+                conclusion = (
+                    f"심결 취소의 소는 {day_text(due)}까지 내야 합니다({days_left_text(due, today_kst())}, 불변기간). "
+                    "지식재산처장과 발명기관의 장이 바로 소 제기 여부를 협의해야 합니다."
+                )
     else:
         conclusion = "지식재산처장의 통보를 받은 발명기관의 장이 심판당사자를 지정해 대응합니다."
     return lead({"case_type": "특허심판" if case_type == "trial" else "특허법원 소송", "basis": basis, "steps": steps,
+            **({"filing_deadline": schedule} if schedule else {}),
             "legal_audit_basis": pm.audit_block("심판")}, conclusion)

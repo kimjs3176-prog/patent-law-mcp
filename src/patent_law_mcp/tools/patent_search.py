@@ -253,10 +253,15 @@ def search_patents(
     else:
         op, params, mode = "getWordSearch", {"word": query, "year": year, **common}, "키워드 (전체 항목)"
 
+    # KIPRIS 항목별 검색에는 연도 조건을 넣지 않는다 — 전체 연도 결과를 그해 결과로 오해하지 않게 알린다 (캐시에는 넣지 않음)
+    year_note = (
+        {"warnings": [f"출원인을 지정한 검색에는 연도({year}) 조건이 적용되지 않았습니다. 결과에서 출원일을 확인해 고르십시오."]}
+        if applicant and year else {}
+    )
     cache_key = f"{op}:" + "&".join(f"{k}={v}" for k, v in sorted(params.items()) if k != "ServiceKey")
     if not refresh and (hit := cache.get("search", cache_key, ttl_hours=24)):
         # 캐시는 여러 사용자가 함께 쓴다 — 처음 검색한 사람의 키 사용 표시를 그대로 보여 주지 않는다
-        return {**hit, "key_used": key_used_label(), "cached": True}
+        return {**hit, **year_note, "key_used": key_used_label(), "cached": True}
     kipris_error = None
     try:
         resp = net.http_get(f"{KIPRIS_SEARCH_BASE}/{op}", params=params, timeout=settings.request_timeout_seconds)
@@ -294,4 +299,4 @@ def search_patents(
     }
     if result["found"]:
         cache.put("search", cache_key, {k: v for k, v in result.items() if k != "key_used"})
-    return result
+    return {**result, **year_note}

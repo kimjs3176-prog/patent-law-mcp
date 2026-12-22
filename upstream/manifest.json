@@ -5,8 +5,8 @@
       "name": "patent-summary-wizard",
       "repo": "kimjs3176-prog/patent-summary-wizard",
       "branch": "main",
-      "synced_commit": "69976f175dae6bfa4d3972ae552d83ed6d9fbef7",
-      "synced_at": "2026-11-30",
+      "synced_commit": "d5951cc760bfe0fce124ac8deb17015a324d35a5",
+      "synced_at": "2026-12-22",
       "files": [
         {
           "path": "supabase/functions/summarize-patent/summaryGrounding.ts",
@@ -14,7 +14,7 @@
           "ported_to": [
             "src/patent_law_mcp/upstream/summary_grounding.py"
           ],
-          "sha256": "b7565f0a5abdb8dc03185b4673e2a790232a9e70791d6a08811e29ba89411d71"
+          "sha256": "d7df57e5dd47e1f1fea5a67e8b4ec41af9881e24c59e19a7697da686d26a1271"
         },
         {
           "path": "src/test/summaryGrounding.test.ts",
@@ -22,7 +22,7 @@
           "ported_to": [
             "tests/test_upstream_parity.py"
           ],
-          "sha256": "b502e10c188df348b860f4f65ddb0544af7cc7bc56d0075de30630b00d85da60"
+          "sha256": "401f5cb47412c7bd27b61ce63819fa29d93b3ebade2123e7a3321231c4795d4b"
         },
         {
           "path": "supabase/functions/analyze-commercialization/trlConsistency.ts",
@@ -71,7 +71,7 @@
             "src/patent_law_mcp/upstream/commercialization_score.py",
             "src/patent_law_mcp/tools/commercialization.py"
           ],
-          "sha256": "57e3e97d1d54478c07e1b2fa69d6f89ff75760967818792e5a95eda0da80f91d"
+          "sha256": "92d88578c086f50d95107936545e06fa2f83b643a22cfda537bc1f61b6042199"
         }
       ],
       "watch": [
@@ -128,6 +128,10 @@
         {
           "path": "supabase/functions/summarize-patent/applicationGrounding.ts",
           "reason": "도구 정리로 MCP에서 삭제 (2026-11-22) — 더 이상 포팅하지 않음"
+        },
+        {
+          "path": "supabase/functions/analyze-commercialization/scoreValidation.ts",
+          "reason": "LLM이 낸 점수·TRL 문자열 검증과 저장 문구 재생성 기준 (MCP는 점수를 직접 계산하고 trl을 1~9 정수로만 받음)"
         }
       ]
     },
@@ -135,22 +139,22 @@
       "name": "patent-video-skill",
       "repo": "kimjs3176-prog/patent-video-skill",
       "branch": "main",
-      "synced_commit": "646949d85255a7b6fb5233363075c347476949f6",
-      "synced_at": "2026-11-30",
+      "synced_commit": "3614f5494e62b69506513a5a384d7dbbed23727e",
+      "synced_at": "2026-12-22",
       "files": [
         {
-          "path": "scripts/kipris.py",
+          "path": "toolkit/scripts/kipris.py",
           "role": "logic",
           "ported_to": [
             "src/patent_law_mcp/upstream/gazette_holders.py",
             "src/patent_law_mcp/tools/kipris_connector.py"
           ],
-          "sha256": "bf587607a8b6531c4e5b25fb54197092d32f2d49de7197eff46808f174bda29d"
+          "sha256": "672813c98494a55ff288c134ef8835c7153247ccc158791292d9c75cbc1ff1d5"
         }
       ],
       "watch": [
         {
-          "dir": "scripts",
+          "dir": "toolkit/scripts",
           "pattern": "kipris*.py"
         }
       ],

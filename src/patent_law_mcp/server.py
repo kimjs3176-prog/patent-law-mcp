@@ -11,13 +11,15 @@
 
 import functools
 import inspect
+import re
+from typing import Any, Dict, List, Tuple
 
 import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from patent_law_mcp.legal_sources import check_legal_source_updates
-from patent_law_mcp.policies.policy_manager import get_policy_table
+from patent_law_mcp.policies.policy_manager import get_policy_table, policy_for
 from patent_law_mcp.tools.commercialization import evaluate_patent_commercialization
 from patent_law_mcp.tools.grounding import ground_summary_figures
 from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
@@ -64,7 +66,7 @@ mcp = FastMCP(
         "결론을 바꿀 미확인 사항만 모아 한 번에 질문합니다. 확정된 부적격 사유가 있으면 불필요한 추가 질문을 생략합니다. "
         "같은 사건의 도구 결과에서 특허번호·기준일·권리상태·금액과 적용 프로파일을 대조하고, 모순은 양쪽 근거를 제시해 판단을 보류합니다. "
         "원문 대조일은 최신성 보장이 아닙니다. 최신 법령 판단 시 check_legal_source_updates의 부분 실패·시행예정을 구분하고 미확인 시 단정하지 마십시오. "
-        "사업화 점수는 인용문을 원문과 대조하기 전까지 잠정치로 표시합니다. "
+        "사업화 점수는 인용문을 원문과 대조하기 전까지 잠정치로 표시합니다(source_text를 주면 도구가 대조). "
         "도구가 found=False·warnings·'미확인'을 반환하면 그 사실을 그대로 전달하고, 특허번호·출원인·수치를 추측해 채우지 마십시오. "
         "법령·고시 기준값은 policies/kipo_notice_rules.yaml에 있으며, verification_notes에 원문 확인이 필요한 항목이 표시됩니다. "
         "결과의 legal_audit_basis.source_text_verified_on은 원문 대조일이며, 그 이후 개정 여부는 check_legal_source_updates로 확인합니다. "
@@ -103,6 +105,45 @@ def _in_thread(fn):
     return runner
 
 
+def _arg_docs(fn) -> Dict[str, str]:
+    """docstring의 'Args:' 절을 {인자 이름: 설명}으로 읽습니다. 이어지는 줄은 앞 설명에 붙입니다."""
+    lines = inspect.cleandoc(fn.__doc__ or "").split("\n")
+    if "Args:" not in lines:
+        return {}
+    names, docs, current = set(inspect.signature(fn).parameters), {}, None
+    for line in lines[lines.index("Args:") + 1:]:
+        if line and not line.startswith(" "):
+            break  # 다음 절
+        m = re.match(r" {4}(\w+):\s*(.*)", line)
+        if m and m.group(1) in names:
+            current = m.group(1)
+            docs[current] = m.group(2).strip()
+        elif current and line.strip():
+            docs[current] += " " + line.strip()
+    return docs
+
+
+# 번호로 고르는 인자: 번호만 있으면 모델이 뜻을 추측하므로 정책 파일의 문구를 설명에 붙인다
+def _numbered_choices() -> Dict[Tuple[str, str], List[str]]:
+    pm = policy_for("national")
+    return {
+        ("plan_national_disposal", "free_ground"): pm.section("disposal_procedure")["free_disposal_grounds"],
+        ("plan_national_disposal", "private_contract_exception"): pm.section("exclusive_licensing")["private_contract_exceptions"],
+    }
+
+
+def _describe_arguments(fn, name: str, properties: Dict[str, Any]) -> None:
+    """FastMCP는 docstring의 인자 설명을 입력 스키마에 넣지 않는다 — 클라이언트가 볼 수 있게 채운다."""
+    choices = _numbered_choices()
+    for arg, text in _arg_docs(fn).items():
+        prop = properties.get(arg)
+        if prop is None or prop.get("description"):
+            continue
+        if options := choices.get((name, arg)):
+            text += ". " + " / ".join(o if re.match(rf"{i}\D", o) else f"{i}. {o}" for i, o in enumerate(options, 1))
+        prop["description"] = text
+
+
 def register(fn, name: str, description: str, annotations: ToolAnnotations = LOCAL) -> None:
     mcp.tool(name=name, description=description, annotations=annotations)(_in_thread(fn))
     # 모르는 인자는 오류로 돌려준다. 기본 동작(조용히 무시)이면 인자 이름을 잘못 쓴 호출이
@@ -112,17 +153,18 @@ def register(fn, name: str, description: str, annotations: ToolAnnotations = LOC
         tool.fn_metadata.arg_model.model_config["extra"] = "forbid"
         tool.fn_metadata.arg_model.model_rebuild(force=True)
         tool.parameters["additionalProperties"] = False
+        _describe_arguments(fn, name, tool.parameters["properties"])
     except (AttributeError, KeyError, TypeError) as e:  # MCP SDK 내부 구조가 바뀌어도 서버는 뜨게 한다
         import logging
 
-        logging.getLogger(__name__).warning("모르는 인자 거부를 적용하지 못했습니다 (%s: %s) — MCP SDK 버전을 확인하십시오", name, e)
+        logging.getLogger(__name__).warning("모르는 인자 거부·인자 설명을 적용하지 못했습니다 (%s: %s) — MCP SDK 버전을 확인하십시오", name, e)
 
 
 # 1. 국가직무발명특허권 업무 (지식재산처 규정·시행규칙·고시 기준, 핵심)
 register(
     process_invention_disclosure,
     "process_invention_disclosure",
-    "직무발명 신고 접수·승계 심의 안건 (국유특허: 시행규칙 제2조 신고서류, 제3조 승계 고려사항, 고시 제26조 국가 명의 부기 명칭, 제4조 등록요청)",
+    "직무발명 신고 접수·승계 심의 안건 (국유특허: 시행규칙 제2조 신고서류, 제3조 승계 고려사항, 고시 제26조 국가 명의 부기 명칭, 제4조 등록요청). 신고일·공개일을 주면 승계 통지 4개월과 공지예외 출원 12개월 기한을 날짜로 계산",
 )
 register(
     calculate_registration_compensation,
@@ -154,12 +196,12 @@ register(
 register(
     evaluate_unutilized_free_license,
     "evaluate_unutilized_free_license",
-    "[국유특허 전용] 등록 후 일정 기간 미실시된 국유특허의 무상 통상실시 해당 여부와 후속 유상 전환 조건 검토. 미확인 이력·공동권리·동의 여부는 생략. 적격 미확정 시 eligible_for_free_license=null",
+    "[국유특허 전용] 등록 후 일정 기간 미실시된 국유특허의 무상 통상실시 해당 여부와 후속 유상 전환 조건 검토. 미확인 이력·공동권리·동의 여부는 생략. 등록일(registration_date)을 주면 경과 연수를 계산. 적격 미확정 시 eligible_for_free_license=null",
 )
 register(
     evaluate_exclusive_renewal,
     "evaluate_exclusive_renewal",
-    "[국유특허 전용] 전용실시계약 갱신 검토 (투자금 미회수·인허가 시험 진행 사유 자동 판정, 신청 기한 확인)",
+    "[국유특허 전용] 전용실시계약 갱신 검토 (투자금 미회수·인허가 시험 진행 사유 자동 판정). 계약 만료일(contract_end_date)을 주면 신청 마감일 계산",
 )
 register(
     calculate_disposal_compensation,
@@ -176,7 +218,7 @@ register(
 register(
     guide_national_dispute,
     "guide_national_dispute",
-    "[국유특허] 심판 청구·특허법원 소송 시 지식재산처·발명기관 대응 절차와 대리인 선임 (고시 제21조~제24조)",
+    "[국유특허] 심판 청구·특허법원 소송 시 지식재산처·발명기관 대응 절차와 대리인 선임 (고시 제21조~제24조). 패소 심결 등본 송달일을 주면 소 제기 기한(30일) 계산",
 )
 register(
     check_legal_source_updates,
@@ -195,7 +237,8 @@ register(
 register(
     calculate_annuity_schedule,
     "calculate_annuity_schedule",
-    "설정등록일 기준 연차료 납부기한·추가납부기간·회복 신청 가능기간과 현재 상태 계산 (금액은 계산하지 않음)",
+    "설정등록일 기준 연차료 납부기한·추가납부기간·회복 신청 가능기간과 현재 상태 계산. "
+    "청구항 수를 주면 연차료·추가납부 가산액(징수규칙 별표 1·2)도 계산하고, 국가 단독 소유(ownership=state)는 특허료 면제(특허법 제83조)로 처리",
 )
 register(
     check_portfolio_annuities,
@@ -264,13 +307,13 @@ register(
 register(
     ground_summary_figures,
     "ground_summary_figures",
-    "작성된 요약문에서 원문에 없는 효과 수치('30% 절감', '2배 향상', '3시간 단축' 등)가 든 문장을 '추가 검증 필요'로 교체 "
+    "작성된 요약문에서 원문에 없는 효과 수치('30% 절감', '2배 향상', '3시간 단축' 등)를 빼고 그 서술어만 '확인이 필요하다'로 완화 "
     "(patent-summary-wizard summaryGrounding 규칙)",
 )
 register(
     verify_tech_transfer_scope_match,
     "verify_tech_transfer_scope_match",
-    "청구항 구성요소와 도입 희망 기업 제품 설명의 키워드 1차 대조 (부정 표현 반영, 침해 감정 아님)",
+    "청구항 구성요소와 도입 희망 기업 제품 설명의 키워드·수치 범위 1차 대조 (부정 표현 반영, 침해 감정 아님)",
 )
 
 # 법제처 국가법령정보 MCP 중계 (특허 업무에 쓰는 도구만) — PATENT_LAW_MCP_LAW_PROXY=off 로 끔

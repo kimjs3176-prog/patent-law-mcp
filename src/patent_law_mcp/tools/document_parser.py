@@ -6,11 +6,14 @@
 
 import json
 import re
+from collections import Counter
+from datetime import date
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 from pydantic import Field
 
+from patent_law_mcp.answer import lead
 from patent_law_mcp.tools.claim_utils import is_deleted_claim, is_dependent_claim, normalize_ws
 from patent_law_mcp.upstream.gazette_holders import holders_from_text
 
@@ -57,6 +60,52 @@ _CLAIMS_END = (
 _CLAIM_HEADER = re.compile(r"【\s*청구항\s*(\d+)\s*】|^[ \t]*청\s*구\s*항[ \t]*(\d+)[ \t]*(?:[.:：][ \t]*|$)", re.M)
 
 
+# 공보 PDF 복사본의 쪽 경계: "- 2 -", "등록특허 10-2061234", "공개특허 10-2019-0092345"
+_PAGE_FURNITURE = re.compile(
+    r"^[ \t]*(?:-[ \t]*\d{1,3}[ \t]*-|(?:등록|공개)특허(?:공보)?[ \t]+\d{2}-(?:\d{4}-)?\d{7})[ \t]*(?:\n|\Z)", re.M
+)
+_DATE = r"\d{4}\s*(?:년|[.\-/])\s*\d{1,2}\s*(?:월|[.\-/])\s*\d{1,2}"
+
+
+def _strip_page_furniture(text: str) -> Tuple[str, str]:
+    """쪽 번호와 머리글을 지우고 (본문, 머리글의 등록번호)를 돌려줍니다.
+
+    '등록특허 10-…' 한 줄은 선행기술문헌에 인용한 남의 특허일 수 있으므로,
+    문서 맨 앞에 있거나 되풀이되거나 쪽 번호 바로 옆에 있을 때만 머리글로 봅니다.
+    """
+    lines = list(_PAGE_FURNITURE.finditer(text))
+    numbers = [(re.search(r"\d{2}-(?:\d{4}-)?\d{7}", m.group(0)), m) for m in lines]
+    counts = Counter(n.group(0) for n, _ in numbers if n)
+    page_edges = {edge for n, m in numbers if not n for edge in m.span()}
+    # 배경기술·선행기술문헌에 처음 나오는 '등록특허 10-…'은 인용한 남의 특허일 수 있어 이 문서의 번호로 쓰지 않는다
+    body = re.search(r"배\s*경\s*기\s*술|선행\s*기술\s*문헌|특허\s*문헌|종래\s*(?:의\s*)?기술", text)
+    body_start = body.start() if body else len(text)
+    before_body = {n.group(0) for n, m in numbers if n and m.start() < body_start}
+    drop, heads = [], []
+    for n, m in numbers:
+        if not n:
+            drop.append(m.span())
+        elif counts[n.group(0)] > 1 or not text[: m.start()].strip() or page_edges & set(m.span()):
+            own = n.group(0) in before_body
+            if not own and counts[n.group(0)] < 3:
+                continue
+            drop.append(m.span())
+            if own and "등록특허" in m.group(0):
+                heads.append(n.group(0))
+    for start, end in reversed(drop):
+        text = text[:start] + text[end:]
+    return text, heads[0] if heads else ""
+
+
+def _date_field(code: str, label: str, text: str) -> str:
+    """서지 날짜를 YYYY-MM-DD로. 없거나 달력에 없는 날짜면 빈 값."""
+    raw = _first(rf"(?:【{label}】|\({code}\)\s*{label}|^[ \t]*{label})\s*[:：]?\s*({_DATE})", text, re.M)
+    try:
+        return date(*map(int, re.findall(r"\d+", raw))).isoformat() if raw else ""
+    except ValueError:
+        return ""
+
+
 def _first(pattern: str, text: str, flags: int = 0) -> str:
     m = re.search(pattern, text, flags)
     return normalize_ws(m.group(1)) if m else ""
@@ -96,14 +145,30 @@ def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20, max_leng
 
     지원 형식: 등록/공개특허공보 복사본("(54) 발명의 명칭", "(57) 요 약", "청구항 1"),
     전자출원 명세서("【발명의 명칭】", "【청구항 1】"). 찾지 못한 항목은 빈 값으로 두고 warnings에 기록합니다.
+
+    Args:
+        raw_text: 공보 또는 명세서 원문 (첫 면의 서지사항부터 마지막 청구항까지 그대로 붙여넣기)
     """
     text = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
     warnings: List[str] = []
+    text, running_head = _strip_page_furniture(text)
 
-    title = _first(r"(?:【발명의\s*명칭】|\(54\)\s*발명의\s*명칭|발명의\s*명칭)\s*[:：]?\s*([^\n]+)", text)
+    # 공보의 긴 명칭은 여러 줄로 나뉜다 — 다음 INID 코드 "(57)" 앞까지 최대 3줄
+    title = _first(r"\(54\)\s*발명의\s*명칭\s*[:：]?\s*((?:[^\n]+\n\s*){1,3}?)(?=\(\d{2}\))", text) or _first(r"(?:【발명의\s*명칭】|\(54\)\s*발명의\s*명칭|발명의\s*명칭)\s*[:：]?\s*([^\n]+)", text)
     application_number = _first(rf"(?:【출원번호】|\(21\)\s*출원번호|출원번호)\s*[:：]?\s*({_PAT_NO})", text)
     register_number = _first(rf"(?:【등록번호】|\(11\)\s*등록번호|등록번호)\s*[:：]?\s*({_REG_NO})(?!\d)", text)
     publication_number = _first(rf"(?:\(11\)\s*공개번호|공개번호)\s*[:：]?\s*({_PAT_NO})", text)
+    if not register_number and not re.search(r"공개특허공보|\(11\)\s*공개번호", text):
+        register_number = running_head
+
+    # 분할·변경출원은 존속기간을 원출원일부터 세므로 원출원 정보를 따로 읽는다 (특허법 제52조 제2항)
+    original_number = _first(rf"(?:\(62\)\s*원출원|【원출원[^】]*】|^[ \t]*원출원(?:의\s*표시|번호)?)[^\d\n]{{0,20}}(?:\n\s*)?(?:특허|실용신안)?\s*({_PAT_NO})", text, re.M)
+    original_date = _date_field("62", "원출원일자", text)
+    if original_number:
+        warnings.append(
+            "분할·변경출원입니다. 존속기간은 이 출원의 출원일이 아니라 원출원일부터 계산하십시오 (특허법 제52조 제2항·제53조 제2항). "
+            + (f"원출원일은 {original_date}입니다." if original_date else "원출원일을 읽지 못했으니 공보나 등록원부에서 확인하십시오.")
+        )
 
     # 공보 (73)/(71): patent-video-skill holders_from_text로 이름만 추출 (주소 줄 제거)
     applicants, holder_kind = holders_from_text(text)
@@ -136,28 +201,42 @@ def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20, max_leng
             warnings.append(f"{label}을(를) 찾지 못했습니다.")
     if not (application_number or register_number or publication_number):
         warnings.append("출원·등록·공개번호를 찾지 못했습니다.")
+    numbers = [c["number"] for c in claim_items]
+    if numbers and numbers != list(range(1, len(numbers) + 1)):
+        warnings.append("청구항 번호가 1부터 이어지지 않습니다. 붙여넣을 때 빠지거나 겹친 청구항이 있는지 원문과 대조하십시오.")
     if not claims:
         warnings.append("청구항을 찾지 못했습니다. '청구항 1' 또는 '【청구항 1】' 머리말이 포함되어 있는지 확인하십시오.")
 
-    return {
+    active = [c for c in claim_items if not is_deleted_claim(c["text"])]
+    independent = [c["number"] for c in active if not is_dependent_claim(c["text"])]
+    number = next((f"{label} {fmt(v)}" for label, v, fmt in (
+        ("등록", register_number, _format_reg_no), ("공개", publication_number, _format_app_no), ("출원", application_number, _format_app_no)) if v), "")
+    conclusion = (
+        (f"'{title}'" if title else "명칭을 찾지 못한 문서") + (f"({number})" if number else "")
+        + (f"에서 청구항 {len(active)}개를 읽었습니다(독립항 {', '.join(map(str, independent)) or '없음'})." if active else "에서 청구항을 찾지 못했습니다.")
+        + (f" 확인할 점이 {len(warnings)}가지 있습니다: {warnings[0]}" if warnings else "")
+    )
+    return lead({
         "title": title,
         "application_number": _format_app_no(application_number) if application_number else "",
         "register_number": _format_reg_no(register_number) if register_number else "",
         "publication_number": _format_app_no(publication_number) if publication_number else "",
+        "application_date": _date_field("22", "출원일자", text),
+        **({"original_application_number": _format_app_no(original_number), "original_application_date": original_date} if original_number else {}),
+        "registration_date": _date_field("24", "등록일자", text),
         "applicant": applicant,
         "applicants": applicants,
         "holder_kind": {"73": "특허권자 (등록공보)", "71": "출원인 (공개공보)"}.get(holder_kind or "", "미확인"),
         "ipc_code": ipc_code,
         "abstract": abstract,
         "claims_count": len(claims),
+        "active_claims_count": len(active),
         "claim_numbers": [c["number"] for c in claim_items],
-        "independent_claim_numbers": [
-            c["number"] for c in claim_items if not is_deleted_claim(c["text"]) and not is_dependent_claim(c["text"])
-        ],
+        "independent_claim_numbers": independent,
         "claims": claims,
         "warnings": warnings,
         "parser_mode": "로컬 정규식 파서",
-    }
+    }, conclusion)
 
 
 def _load_samples() -> Dict[str, Any]:

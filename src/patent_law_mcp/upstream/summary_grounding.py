@@ -55,7 +55,20 @@ _METRIC_RE = re.compile(
 )
 _SENTENCE_RE = re.compile(r"[\s\S]+?(?:[.!?](?=\s|\Z)|\n|\Z)")
 _PERF_NOUN_RE = re.compile(r"(?:회복률|회수율|정확도|신뢰도|효율|수율|생존율|순도)")
-_LABEL_RE = re.compile(r"^\s*\*\*(?:청구항 명시 용도|명세서 일반 용도):[^*]+\*\*\.\s*")
+
+# 정성 표현을 남기려면 원문에도 같은 지표와 같은 방향의 효과가 있어야 한다.
+_EFFECT_DIRECTIONS = [
+    re.compile(r"절감|감소|감축|저감|단축|줄|낮|하락|축소|경감"),
+    re.compile(r"향상|증가|증대|개선|높|늘|상승|제고"),
+    re.compile(r"방지|억제|완화"),
+]
+# 근거 없는 수치에 붙은 서술어만 고친다. 관계없는 절·조사는 건드리지 않는다.
+_PREDICATE = rf"(\**\s*)({EFFECT_VERB}[가-힣]*(?:\s+수\s+있[가-힣]*)?)"
+_EFFECT_WITH_PREDICATE_RE = re.compile(EFFECT_FIGURE_RE.pattern + _PREDICATE)
+_OTHER_WITH_PREDICATE_RE = re.compile(OTHER_EFFECT_FIGURE_RE.pattern + _PREDICATE)
+_REVERSE_WITH_ENDING_RE = re.compile(REVERSE_EFFECT_RE.pattern + r"(?:이다|다)?")
+_VERB_HEAD_RE = re.compile(EFFECT_VERB)
+_STEM_ACTION = {"줄": "줄이", "높": "높이", "낮": "낮추", "늘": "늘리"}
 
 
 def source_text(src: Optional[GroundingSource]) -> str:
@@ -111,8 +124,49 @@ def _contextual_support(rng: str, unit: str, sentence: str, src: GroundingSource
     return False
 
 
+def _qualitative_support(sentence: str, predicate: str, src: GroundingSource) -> bool:
+    """수치를 뺀 정성 표현도 원문에 같은 지표·같은 방향의 효과가 있을 때만 그대로 둔다."""
+    terms = metric_terms(sentence)
+    direction = next((p for p in _EFFECT_DIRECTIONS if p.search(predicate)), None)
+    return direction is not None and any(
+        direction.search(excerpt) and any(term in terms for term in metric_terms(excerpt))
+        for excerpt in sentences(source_text(src))
+    )
+
+
+def _soften_predicate(predicate: str, supported: bool) -> str:
+    if supported:
+        return predicate  # 원문에 있는 정성 표현은 그대로 (크기를 더하지 않음)
+    head = _VERB_HEAD_RE.match(predicate)
+    stem = head.group(0) if head else predicate
+    action = _STEM_ACTION.get(stem, stem + "하")
+    question = action + "는지"
+    if predicate == stem:  # '절감 효과'처럼 뒤 명사를 꾸미는 꼴
+        return question + " 확인이 필요한"
+    adjective = re.fullmatch(r"(높|낮)(?:은|아)", predicate)
+    if adjective:
+        return adjective.group(1) + "은지" + (" 확인이 필요한" if predicate.endswith("은") else "는 확인이 필요해")
+    if re.search(r"(?:며|면서)$", predicate):
+        return question + "는 확인이 필요하며"
+    if predicate.endswith("고"):
+        return question + "는 확인이 필요하고"
+    if re.search(r"(?:은|는|된|한|할|될|일)$", predicate):
+        return question + " 확인이 필요한"
+    if re.search(r"(?:해|하여|되어|시켜|줄어|늘어나)$", predicate):
+        return question + "는 확인이 필요해"
+    return question + "는 확인이 필요하다"
+
+
+def _cleanup(body: str) -> str:
+    body = re.sub(r"\*\*\s*\*\*", "", body)
+    body = re.sub(r"정량적\s*(?=(?:개선\s*)?(?:효과|가치|성과))", "", body)
+    body = re.sub(r"[ \t]{2,}", " ", body)
+    return re.sub(r"[ \t]+([,.])", r"\1", body)
+
+
 def strip_unsupported_effect_figures(summary: str, src: Optional[GroundingSource]) -> str:
-    """기술분야·발명요약·농산업활용·상용화전망 섹션에서 원문에 없는 효과 수치(%, 배, 시간 등)를 빼고 정성 표현으로 바꾼다.
+    """기술분야·발명요약·농산업활용·상용화전망 섹션에서 원문에 없는 효과 수치(%, 배, 시간 등)만 완화하고,
+    수치가 아닌 설명·문단·용도 표시는 그대로 둔다.
 
     원문을 알 수 없으면(빈 원문) 판단하지 않고 그대로 둔다.
     """
@@ -130,7 +184,7 @@ def strip_unsupported_effect_figures(summary: str, src: Optional[GroundingSource
             if _contextual_support(m.group(1), m.group(2), sentence, src):
                 return m.group(0)
             changed = True
-            return ""
+            return m.group(3) + _soften_predicate(m.group(4), _qualitative_support(sentence, m.group(4), src))
 
         def ceiling(m: re.Match) -> str:
             nonlocal changed
@@ -138,7 +192,7 @@ def strip_unsupported_effect_figures(summary: str, src: Optional[GroundingSource
                 return m.group(0)
             changed = True
             josa = m.group(3)
-            return f"확인되지 않은 수준{m.group(2)}{'으로' if josa == '로' else josa}"
+            return f"검증이 필요한 수준{m.group(2)}{'으로' if josa == '로' else josa}"
 
         def floor(m: re.Match) -> str:
             nonlocal changed
@@ -161,29 +215,21 @@ def strip_unsupported_effect_figures(summary: str, src: Optional[GroundingSource
             if supported:
                 return m.group(0)
             changed = True
-            return ""
+            return m.group(3) + _soften_predicate(m.group(4), _qualitative_support(sentence, m.group(4), src))
 
         def reverse(m: re.Match) -> str:
             nonlocal changed
             if _contextual_support(m.group(2), m.group(3), sentence, src):
                 return m.group(0)
             changed = True
-            return m.group(1) + "추가 검증 필요"
+            return m.group(1) + "정량 확인이 필요하다"
 
-        out = EFFECT_FIGURE_RE.sub(effect, sentence)
+        out = _EFFECT_WITH_PREDICATE_RE.sub(effect, sentence)
         out = CEILING_RE.sub(ceiling, out)
         out = FLOOR_NOUN_RE.sub(floor, out)
-        out = OTHER_EFFECT_FIGURE_RE.sub(other, out)
-        out = REVERSE_EFFECT_RE.sub(reverse, out)
-        if not changed:
-            return sentence
-        # 지어낸 수치를 '유의미한 개선'처럼 똑같이 지어낸 정성 표현으로 바꾸지 않는다.
-        label = _LABEL_RE.match(sentence)
-        metrics = metric_terms(sentence)
-        subject = f"{metrics[0]} 관련 효과는" if metrics else "해당 효과는"
-        lead = " " if sentence.startswith(" ") else ""
-        tail = "\n" if sentence.endswith("\n") else " "
-        return f"{lead}{label.group(0) if label else ''}{subject} 원문에 정량 근거가 없어 추가 검증이 필요하다.{tail}"
+        out = _OTHER_WITH_PREDICATE_RE.sub(other, out)
+        out = _REVERSE_WITH_ENDING_RE.sub(reverse, out)
+        return _cleanup(out) if changed else sentence
 
     def fix_section(m: re.Match) -> str:
         heading, body = m.group(1), m.group(2)

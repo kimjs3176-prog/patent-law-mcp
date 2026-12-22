@@ -94,7 +94,28 @@ def _search(query: str, target: str, display: int) -> List[Dict[str, Any]]:
 
 def _normalize_law_name(name: str) -> str:
     """법령명의 가운뎃점은 공식 표기 'ㆍ'(U+318D)로 맞춘다: '처분·관리'로 적어도 '처분ㆍ관리'와 같은 법령으로 찾는다."""
-    return re.sub(r"[·・‧•･]", "ㆍ", name.strip())
+    name = re.sub(r"[·・‧•･]", "ㆍ", name.strip()).strip("「」『』<> ")
+    compact = re.sub(r"\s+", "", name)
+    for short, full in _LAW_ABBREVIATIONS.items():
+        for suffix in ("", "시행령", "시행규칙"):
+            if compact == short + suffix:
+                return f"{full} {suffix}".strip()
+    return re.sub(r"(?<=[법률정])(시행령|시행규칙)$", r" \1", name)  # '발명진흥법시행령'
+
+
+_INVENTION_REGULATION = "국가공무원 등 직무발명의 처분ㆍ관리 및 보상 등에 관한 규정"
+# 실무에서 줄여 부르는 법령명 → 정식 명칭 (줄임말로는 법제처가 정확히 찾지 못함)
+_LAW_ABBREVIATIONS = {
+    "기술이전법": "기술의 이전 및 사업화 촉진에 관한 법률",
+    "기술이전촉진법": "기술의 이전 및 사업화 촉진에 관한 법률",
+    "국가계약법": "국가를 당사자로 하는 계약에 관한 법률",
+    "지방계약법": "지방자치단체를 당사자로 하는 계약에 관한 법률",
+    "부정경쟁방지법": "부정경쟁방지 및 영업비밀보호에 관한 법률",
+    "직무발명규정": _INVENTION_REGULATION,
+    "국가직무발명규정": _INVENTION_REGULATION,
+    "공무원직무발명규정": _INVENTION_REGULATION,
+    "국가공무원직무발명규정": _INVENTION_REGULATION,
+}
 
 
 def search_laws(
@@ -229,8 +250,10 @@ def _article_via_law_mcp(law_name: str, jo: str) -> Dict[str, Any]:
 
 
 def article_code(article: str) -> str:
-    """'제15조의2' / '15의2' / '100' -> JO 6자리 ('001502', '010000')"""
-    m = re.fullmatch(r"\s*(?:제)?\s*(\d{1,4})\s*(?:조)?\s*(?:의\s*(\d{1,2}))?\s*", article)
+    """'제15조의2' / '15의2' / '100' / '제83조 제1항 제1호' -> JO 6자리 ('001502', '010000', '008300'). 항·호는 조문 전체로 조회합니다."""
+    m = re.fullmatch(r"\s*(?:제)?\s*(\d{1,4})\s*(?:조)?\s*(?:의\s*(\d{1,2}))?(?:\s*제?\s*\d+\s*항)?(?:\s*제?\s*\d+\s*호(?:\s*의\s*\d+)?)?(?:\s*[가-하]\s*목)?\s*", article)
+    if not m and re.search(r"별표|별지", article):
+        raise ValueError("별표·별지 서식은 조문이 아닙니다. law_attached_form으로 조회하십시오.")
     if not m:
         raise ValueError(f"조문 번호 형식이 아닙니다: '{article}' (예: '제100조', '15의2')")
     return f"{int(m.group(1)):04d}{int(m.group(2) or 0):02d}"

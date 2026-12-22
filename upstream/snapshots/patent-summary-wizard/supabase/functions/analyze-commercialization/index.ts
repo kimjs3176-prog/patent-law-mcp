@@ -1,3 +1,4 @@
+import { isCommentaryTooShort, parseScore, parseTrl, validAssessment } from "./scoreValidation.ts";
 import { AI_GATEWAY_URL, aiModel } from "../_shared/aiConfig.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
@@ -13,6 +14,12 @@ import { isTokenLimitFinish, parseScoreJson } from "./scoreJson.ts";
 // s2: TRL 단계를 문장 순서가 아닌 현재 도달 단계로 판정, 상용화전망 섹션은 잘리지 않게 유지.
 const SCORE_VERSION = "s2-2026-11";
 
+
+/** Work the caller does not wait for (audit rows) — kept alive after the response is sent. */
+function runAfterResponse(task: Promise<unknown>) {
+  const safe = task.catch(() => undefined);
+  (globalThis as typeof globalThis & { EdgeRuntime?: { waitUntil(t: Promise<unknown>): void } }).EdgeRuntime?.waitUntil(safe);
+}
 
 // AI calls go only through the Lovable AI Gateway (OpenAI-compatible).
 async function callAIChatCompletions(
@@ -191,7 +198,7 @@ function stripDurationMentions(text: string): string {
 }
 
 function isReasonTooShort(...values: Array<string | null | undefined>): boolean {
-  return values.some((value) => cleanKoreanText(value).length < 70);
+  return isCommentaryTooShort(values.map(cleanKoreanText));
 }
 
 function makeMarketFallback(score: number): string {
@@ -334,6 +341,17 @@ serve(async (req) => {
     // 원문과 요약서는 서버 캐시에서만 읽는다. 요청 본문의 patentData/summaryContent 는 공유 점수 캐시와
     // TRL 을 누구나 바꿀 수 있게 하므로 무시한다(클라이언트 호환을 위해 필드 자체는 받아들인다).
     if (clientPatentData || clientSummaryContent) console.log(`[score] client patentData/summaryContent ignored for ${trimmedPatent}; using server source`);
+    // 하이픈 유무와 무관하게 동일 특허는 동일 캐시 키를 쓰도록 정규화
+    const digitsKey = trimmedPatent.replace(/[^0-9]/g, "");
+    // 저장된 점수는 원문·요약서와 동시에 읽는다(차례로 읽으면 저장된 점수도 그만큼 늦게 뜬다).
+    const cachedScorePromise = Promise.resolve(
+      getSupabaseClient()
+        .from("patent_score_cache")
+        .select("*")
+        .or(`patent_number.eq.${trimmedPatent},patent_number.eq.${digitsKey}`)
+        .limit(1)
+        .maybeSingle(),
+    ).then((r) => r.data, () => null);
     const [patentData, summaryContent] = await Promise.all([
       loadServerPatentData(req, trimmedPatent),
       loadServerSummary(trimmedPatent),
@@ -345,9 +363,10 @@ serve(async (req) => {
       );
     }
 
-    // 하이픈 유무와 무관하게 동일 특허는 동일 캐시 키를 쓰도록 정규화
-    const digitsKey = trimmedPatent.replace(/[^0-9]/g, "");
-    const caseContext = await loadAnalysisCases(trimmedPatent, patentData as PatentData);
+    const [caseContext, cached] = await Promise.all([
+      loadAnalysisCases(trimmedPatent, patentData as PatentData),
+      cachedScorePromise,
+    ]);
     // 이전 분석에서 확정된 점수(있으면 재생성 시에도 그대로 고정)
     let lockedScores: {
       totalScore: number;
@@ -360,14 +379,8 @@ serve(async (req) => {
     // Check cache first
     try {
       const supabase = getSupabaseClient();
-      const { data: cached } = await supabase
-        .from("patent_score_cache")
-        .select("*")
-        .or(`patent_number.eq.${trimmedPatent},patent_number.eq.${digitsKey}`)
-        .limit(1)
-        .maybeSingle();
 
-      if (cached) {
+      if (cached && parseTrl(cached.trl) !== null) {
         console.log(`[CACHE HIT] score for ${trimmedPatent}`);
         const cachedTechnologyReason = stripDurationMentions(stripScoreMentions(stripTrlMentions(cached.technology_reason || "")));
         const cachedMarketReason = stripDurationMentions(stripScoreMentions(stripTrlMentions(cached.market_reason || "")));
@@ -396,7 +409,8 @@ serve(async (req) => {
             else cached.score_version = SCORE_VERSION;
           } catch (_) { /* ignore */ }
         }
-        await recordAnalysisCase(caseContext, trimmedPatent, "commercialization", cachedAnalysis, cached.trl, true);
+        // 사례 기록은 응답을 기다리게 하지 않는다.
+        runAfterResponse(recordAnalysisCase(caseContext, trimmedPatent, "commercialization", cachedAnalysis, cached.trl, true));
         return new Response(
           JSON.stringify({
             success: true,
@@ -729,6 +743,8 @@ JSON형식:
             top_p: 0.1,
             seed: 42,
             max_tokens: maxTokens,
+            // 체크리스트 채점이라 긴 추론이 필요 없다. 추론 토큰이 응답 시간의 대부분(약 3/4)을 차지했다.
+            reasoning_effort: "low",
             response_format: { type: "json_object" },
           },
           { signal: aiController.signal },
@@ -759,6 +775,11 @@ JSON형식:
       const finishReason = result.choices?.[0]?.finish_reason || result.choices?.[0]?.finishReason || result.candidates?.[0]?.finishReason;
       const content = result.choices?.[0]?.message?.content;
       scores = parseScoreJson(content);
+      if (scores && !validAssessment(scores)) {
+        console.warn("[AI] invalid score or TRL, attempt", attempt);
+        scores = null;
+        continue;
+      }
       if (!scores) {
         console.error(
           `[AI] unparseable score output for ${trimmedPatent} (attempt ${attempt}, finishReason=${finishReason}, max_tokens=${maxTokens}, truncated=${isTokenLimitFinish(finishReason)}, len=${typeof content === "string" ? content.length : 0}) head=${String(content ?? "").slice(0, 300)} tail=${String(content ?? "").slice(-200)}`,
@@ -770,14 +791,10 @@ JSON형식:
     }
 
     // ▼ 점수 JSON 검증: 숫자가 아니거나 범위를 벗어난 값은 저장하지 않고 실패 처리한다(영구 캐시 오염 방지).
-    const toScore = (v: unknown): number | null => {
-      const n = typeof v === "string" ? parseFloat(v.replace(/[^0-9.-]/g, "")) : typeof v === "number" ? v : NaN;
-      return Number.isFinite(n) ? Math.round(n) : null;
-    };
     const normalizedScores = {
-      technologyScore: toScore(scores?.technologyScore),
-      marketScore: toScore(scores?.marketScore),
-      businessScore: toScore(scores?.businessScore),
+      technologyScore: parseScore(scores?.technologyScore),
+      marketScore: parseScore(scores?.marketScore),
+      businessScore: parseScore(scores?.businessScore),
     };
     const invalidScoreFields = Object.entries(normalizedScores)
       .filter(([, v]) => v === null || v < 1 || v > 100)
@@ -787,8 +804,7 @@ JSON형식:
       throw new Error("점수 분석 결과가 올바르지 않습니다. 잠시 후 다시 시도해 주세요.");
     }
     Object.assign(scores, normalizedScores);
-    const trlParsed = toScore(scores?.trl);
-    scores.trl = trlParsed != null ? Math.max(1, Math.min(9, trlParsed)) : 5;
+    scores.trl = parseTrl(scores.trl);
     for (const key of ["technologyReason", "marketReason", "businessReason", "analysis", "trlReason"]) {
       if (typeof scores[key] !== "string") scores[key] = scores[key] == null ? "" : String(scores[key]);
     }

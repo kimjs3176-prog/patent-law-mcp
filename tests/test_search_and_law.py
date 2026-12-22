@@ -55,6 +55,8 @@ def test_applicant_search_uses_advanced(fake_http, monkeypatch):
     search_patents("떡", applicant="농촌진흥청")
     params = fake_http.calls[0][1]
     assert params["inventionTitle"] == "떡" and params["applicant"] == "농촌진흥청"
+    assert "2015" in search_patents("떡", applicant="농촌진흥청", year=2015)["warnings"][0]
+    assert "warnings" not in search_patents("떡", applicant="농촌진흥청")  # 캐시를 통해 섞이지 않음
 
 
 def test_search_surfaces_kipris_error(fake_http, monkeypatch):

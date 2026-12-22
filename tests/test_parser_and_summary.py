@@ -56,10 +56,10 @@ def test_claim_elements_exclude_preamble():
 
 
 def test_ground_summary_figures():
-    # 업스트림 규칙: 근거 없는 수치가 있는 문장은 통째로 '추가 검증 필요' 문장으로 바꾸고, 근거 있는 문장은 그대로 둔다
+    # 업스트림 규칙: 근거 없는 수치만 빼고 그 서술어를 '확인이 필요하다'로 완화하며, 근거 있는 문장은 그대로 둔다
     r = ground_summary_figures("에너지를 30% 절감한다. 수율이 2배 향상된다.", "본 발명은 수율을 2배 향상시킨다.")
     assert r["removed_figures"] == ["30%"]
-    assert "에너지 관련 효과는 원문에 정량 근거가 없어 추가 검증이 필요하다." in r["sanitized_text"]
+    assert "에너지를 절감하는지는 확인이 필요하다." in r["sanitized_text"]
     assert "수율이 2배 향상된다." in r["sanitized_text"]
     assert r["scope"] == "전체 텍스트"
 
