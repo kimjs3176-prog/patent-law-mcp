@@ -263,7 +263,9 @@ def validate_shares(shares: List[InventorShare]) -> None:
     total = sum(Fraction(str(s.share_rate)) for s in shares)
     # 1/3씩 3명 등 이진 부동소수점의 표현 오차만 허용한다.
     if abs(total - 1) > Fraction(1, 10**15):
-        raise ValueError(f"지분 합계가 100%가 아닙니다 (현재 {float(total * 100):.15g}%). 지분 합의서를 확인하십시오.")
+        # 1/3을 0.333으로 적은 경우: 누구에게 나머지를 줄지는 도구가 정하지 않는다
+        rounding = " 반올림으로 생긴 차이라면 합이 1이 되도록 한 사람의 지분에 더해 입력하십시오 (예: 0.334, 0.333, 0.333)." if abs(total - 1) <= Fraction(1, 100) else ""
+        raise ValueError(f"지분 합계가 100%가 아닙니다 (현재 {float(total * 100):.15g}%). 지분 합의서를 확인하십시오.{rounding}")
 
 
 def allocate_pool(pool: int, shares: List[InventorShare]) -> List[int]:

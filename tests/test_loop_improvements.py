@@ -909,3 +909,13 @@ def test_grounding_conclusion():
     assert "1개를 뺐습니다: 30%" in ground_summary_figures("생산비를 30% 절감한다.", "생산비를 절감한다.")["conclusion"]
     assert "두 배" in ground_summary_figures("저장기간이 두 배로 늘어난다.", "저장기간이 늘어난다.")["conclusion"]
     assert ground_summary_figures("떡을 만든다.", "떡을 만든다.")["conclusion"] == "뺄 수치를 찾지 못했습니다."
+
+
+def test_rounded_shares_error_tells_how_to_fix():
+    from patent_law_mcp.tools.employee_invention_practice import InventorShare, validate_shares
+
+    with pytest.raises(ValueError, match="99.9%.*0.334"):
+        validate_shares([InventorShare(name=n, share_rate=0.333) for n in "가나다"])
+    with pytest.raises(ValueError) as e:
+        validate_shares([InventorShare(name=n, share_rate=0.3) for n in "가나"])
+    assert "반올림" not in str(e.value)
