@@ -1015,3 +1015,40 @@ def test_annex_is_directed_to_form_tool():
 
     with pytest.raises(ValueError, match="law_attached_form"):
         article_code("별표 1")
+
+
+# ---------------------------------------------------------------- 세 번째 독립 검토에서 재현된 문제
+@pytest.mark.parametrize("text,item,status", [
+    ("제3조(계약기간) ① 계약기간은 계약체결일부터 5년으로 하고 비밀유지의무는 계약 종료 후 2년간 존속한다.\n② 을은 계약기간 중 6개월마다 실시실적을 갑에게 보고한다.", "계약기간 3년 이내", "REVIEW"),
+    ("제8조 ① 갑은 을이 보고한 매출액을 확인하기 위하여 을의 장부를 열람할 수 있다.", "매출 보고 및 장부 열람권", "PASS"),
+    ("제8조 갑이 요구하는 경우 을은 매출 장부를 제출하여야 한다.", "매출 보고 및 장부 열람권", "PASS"),
+    ("갑은 을에게 실시현황 자료의 제출을 요청할 수 있으며, 을은 매년 매출실적을 갑에게 보고하여야 한다.", "매출 보고 및 장부 열람권", "PASS"),
+    ("제9조 을은 제3자에게 재실시권을 허락하여서는 아니 된다.", "재실시권", "PASS"),
+    ("제9조 을은 제3자에게 재실시권을 허락해서는 안 된다.", "재실시권", "PASS"),
+    ("제9조 을은 제3자에게 재실시를 허락하지 못한다.", "재실시권", "PASS"),
+    ("계약기간은 계약체결일부터 3년으로 하며, 자동연장 없이 만료된다.", "계약기간 3년 이내", "PASS"),
+    ("계약기간은 3년으로 하고, 자동 갱신할 수 없다.", "계약기간 3년 이내", "PASS"),
+    ("계약기간은 3년으로 한다. 계약기간의 자동 연장은 인정하지 않는다.", "계약기간 3년 이내", "PASS"),
+    ("갑은 계약기간 3년이 경과하기 전이라도 을이 정당한 사유 없이 실시하지 아니하면 계약을 해지할 수 있다.", "불실시 해지특약", "PASS"),
+])
+def test_third_review_contract(text, item, status):
+    found = _contract_items(text, "exclusive")[item]
+    assert found["status"] == status, found
+
+
+_FRUIT = "과일을 이송하는 이송부; 과일을 촬영하는 카메라; 및 등급을 판정하는 제어부;를 포함하는 과일 선별 장치."
+
+
+@pytest.mark.parametrize("claim,spec,matched", [
+    ("쌀을 수침하는 단계; 상기 쌀을 동결건조하는 단계; 및 분쇄하는 단계;를 포함하는 쌀가루 제조방법.",
+     "쌀을 물에 수침하고 열풍으로 건조하며 분쇄한다. 동결건조 공정은 거치지 않게 하여 비용을 줄였다", [True, False, True]),
+    (_FRUIT, "과일 이송부와 등급 판정 제어부를 두고, 별도의 카메라를 사용하지 않도록 설계하였다", [True, False, True]),
+    (_FRUIT, "과일 선별기. 주요 구성: 이송부, 카메라, 제어부, 세척부 없음. 과일 등급을 판정하고 과일을 촬영하며 이송함", [True, True, True]),
+    (_FRUIT, "과일을 이송부로 옮기고 카메라로 촬영한다. 제어부가 불필요한 전력을 차단하고 등급을 판정한다", [True, True, True]),
+    ("A dispenser comprising: a housing; a spring; and a nozzle.",
+     "The dispenser has a housing and a spray nozzle driven by an electric pump.", [True, False, True]),
+])
+def test_third_review_scope_match(claim, spec, matched):
+    from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
+
+    assert [e["is_matched"] for e in verify_tech_transfer_scope_match(claim, spec)["verified_elements"]] == matched

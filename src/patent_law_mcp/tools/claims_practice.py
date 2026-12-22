@@ -27,13 +27,13 @@ _STOPWORDS |= {
     "wherein", "comprising", "comprises", "including", "configured", "which", "that", "each", "least", "one", "plurality",
 }
 # '흔들리지 않게', '끊김 없이'는 그 구성이 없다는 뜻이 아니다
-_NEGATION = re.compile(r"(?<!끊김 )(?<!빈틈 )(?<!흔들림 )(?<!막힘 )(?<!손상 )(?<!중단 )없이|없는|없음|없다|없으며|미적용|미사용|미장착|제외|생략|불필요|배제|않(?!게|도록)|아니|\bno\b|\bnot\b|\bwithout\b|\bnone\b|\blacks?\b")
+_NEGATION = re.compile(r"(?<!끊김 )(?<!빈틈 )(?<!흔들림 )(?<!막힘 )(?<!손상 )(?<!중단 )없이|없는|없음|없다|없으며|미적용|미사용|미장착|제외|생략|불필요(?!한)|배제|(?:(?:사용|포함|적용|장착|설치|이용|구비)하|쓰|두|넣|거치|갖추)지\s*않|않(?!게|도록)|아니|\bno\b|\bnot\b|\bwithout\b|\bnone\b|\blacks?\b")
 _NEGATION_BEFORE = re.compile(r"\b(?:without|no|not|lacks?|free of|absence of)\b[\w\s-]{0,12}$")
 
 
 # '카메라를 쓰되 제어부는 없는'의 부정은 앞의 카메라에 걸리지 않는다
 _WINDOW_END = re.compile(r"[.,;\n]|으나\s|지만\s|되\s|며\s|는데\s|(?:하|되|두|쓰|있|없|이|갖추|시키)고\s(?!있)|\s대신")
-_LIST_REST = re.compile(r"(?:(?:와|과)?\s*,\s*[가-힣A-Za-z0-9]+(?=\s*,|\s+및\s))*(?:(?:와|과)?\s*,\s*)?")
+_LIST_REST = re.compile(r"(?:(?:와|과)?\s*,\s*[가-힣A-Za-z0-9]+(?=\s*,|\s+및\s))*(?:(?:와|과)?\s*,\s*(?=[가-힣A-Za-z0-9]+\s+및\s))?")
 
 
 def _has_final_consonant(ch: str) -> bool:
@@ -52,7 +52,7 @@ def _keyword_pattern(keyword: str) -> str:
     if len(keyword) == 1 and not keyword.isascii():
         return rf"(?<![가-힣]){keyword}(?=(?:을|를|이|가|은|는|의|에|과|와|로|으로|에서|도|만)?(?![가-힣]))"
     if keyword.isascii() and (m := re.fullmatch(r"([a-z]{3,})(?:ing|ed|es|s)", keyword.lower())):
-        return m.group(1)  # drying ↔ dry, sensors ↔ sensor
+        return rf"\b{m.group(1)}(?:ing|ed|es|s|er|ers|e)?\b"  # drying ↔ dry, sensors ↔ sensor
     return re.escape(keyword.lower())
 
 

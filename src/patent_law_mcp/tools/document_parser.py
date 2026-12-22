@@ -80,12 +80,13 @@ def _strip_page_furniture(text: str) -> Tuple[str, str]:
     # 배경기술·선행기술문헌에 처음 나오는 '등록특허 10-…'은 인용한 남의 특허일 수 있어 이 문서의 번호로 쓰지 않는다
     body = re.search(r"배\s*경\s*기\s*술|선행\s*기술\s*문헌|특허\s*문헌|종래\s*(?:의\s*)?기술", text)
     body_start = body.start() if body else len(text)
+    before_body = {n.group(0) for n, m in numbers if n and m.start() < body_start}
     drop, heads = [], []
     for n, m in numbers:
         if not n:
             drop.append(m.span())
         elif counts[n.group(0)] > 1 or not text[: m.start()].strip() or page_edges & set(m.span()):
-            own = any(x and x.group(0) == n.group(0) and y.start() < body_start for x, y in numbers)
+            own = n.group(0) in before_body
             if not own and counts[n.group(0)] < 3:
                 continue
             drop.append(m.span())
