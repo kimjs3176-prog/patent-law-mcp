@@ -17,6 +17,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from pydantic import Field
 
+from patent_law_mcp.dates import KDate
 from patent_law_mcp.config import today_kst
 from patent_law_mcp.answer import day_text, days_left_text, lead
 from patent_law_mcp.tools.deadlines import adjust_for_holidays, holiday_name, period_end
@@ -299,10 +300,10 @@ def plan_national_disposal(
     free_ground: Annotated[Optional[int], Field(ge=1, le=4)] = None,
     private_contract_exception: Annotated[Optional[int], Field(ge=1, le=7)] = None,
     handled_by: Handler = "kipo",
-    contract_start_date: Optional[date] = None,
-    patent_expiry_date: Optional[date] = None,
+    contract_start_date: Optional[KDate] = None,
+    patent_expiry_date: Optional[KDate] = None,
     preparation_years: Annotated[int, Field(ge=0, le=10)] = 0,
-    bid_date: Optional[date] = None,
+    bid_date: Optional[KDate] = None,
     applicant_type: Literal["corporation", "individual", "no_business_registration"] = "corporation",
 ) -> Dict[str, Any]:
     """국유특허 처분 방식(유상·무상, 수의계약·경쟁입찰), 계약기간 상한, 입찰 공고 기한, 제출·확인 서류를 판정합니다.
@@ -534,9 +535,9 @@ def plan_national_disposal(
 
 # ---------------------------------------------------------------- 수탁기관 업무
 def get_trustee_obligations(
-    as_of: Optional[date] = None,
-    contract_end_dates: Annotated[Optional[List[date]], Field(max_length=200)] = None,
-    organization_change_date: Optional[date] = None,
+    as_of: Optional[KDate] = None,
+    contract_end_dates: Annotated[Optional[List[KDate]], Field(max_length=200)] = None,
+    organization_change_date: Optional[KDate] = None,
     disposal_income_krw: Annotated[Optional[int], Field(ge=0)] = None,
 ) -> Dict[str, Any]:
     """국유특허 수탁기관의 정기 보고·통지 기한과 처분 건별 의무를 정리합니다.
@@ -633,7 +634,7 @@ def get_trustee_obligations(
 def guide_national_dispute(
     case_type: Literal["trial", "litigation"],
     trial_lost: bool = False,
-    decision_served_date: Optional[date] = None,
+    decision_served_date: Optional[KDate] = None,
 ) -> Dict[str, Any]:
     """국유특허(국가 명의 등록 산업재산권)에 심판이 청구되거나 특허법원 소송이 생겼을 때의 대응 절차를 안내합니다.
 

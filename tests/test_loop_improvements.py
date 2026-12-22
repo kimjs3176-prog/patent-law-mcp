@@ -296,3 +296,25 @@ def test_every_tool_argument_is_described():
     disposal = tools["plan_national_disposal"]
     assert "4. 그 밖에 지식재산처장이" in disposal["free_ground"]["description"]
     assert "7. 2회 이상 유찰" in disposal["private_contract_exception"]["description"]
+
+
+@pytest.mark.parametrize("text", ["2020.03.01", "20200301", "2020년 3월 1일", "2020-3-1", "2020-03-01(일)", "2020. 3. 1.", 20200301])
+def test_tools_accept_korean_date_notation(text):
+    import asyncio
+    import json
+
+    from patent_law_mcp.server import mcp
+
+    r = asyncio.run(mcp.call_tool("calculate_patent_deadline", {"base_date": text, "days": 30, "extra_holidays": ["2026.01.02"]}))
+    content = r[0] if isinstance(r, tuple) else r
+    assert json.loads(content[0].text)["base_date"] == "2020-03-01"
+
+
+@pytest.mark.parametrize("bad", ["2026.02.30", "26.03.01", "03/01/2026", 1700000000])
+def test_ambiguous_or_impossible_dates_are_rejected(bad):
+    import asyncio
+
+    from patent_law_mcp.server import mcp
+
+    with pytest.raises(Exception):
+        asyncio.run(mcp.call_tool("calculate_patent_deadline", {"base_date": bad, "days": 30}))

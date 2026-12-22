@@ -11,6 +11,7 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from patent_law_mcp.dates import KDate
 from patent_law_mcp.config import today_kst
 from patent_law_mcp.upstream import commercialization_score as cs
 from patent_law_mcp.upstream.trl_consistency import describe_trl_from_stage, reconcile_trl
@@ -65,7 +66,7 @@ def evaluate_patent_commercialization(
     business_reason: Annotated[Optional[str], Field(max_length=10_000)] = None,
     trl_reason: Annotated[Optional[str], Field(max_length=10_000)] = None,
     analysis: Annotated[Optional[str], Field(max_length=10_000)] = None,
-    as_of: Optional[date] = None,
+    as_of: Optional[KDate] = None,
 ) -> Dict[str, Any]:
     """특허 기술사업화 평가: 기술성·시장성·사업성 점수(55~95), 총점, TRL과 근거를 고정 양식 보고서(report_markdown)로 만듭니다.
     (patent-summary-wizard 평가 모델 포팅, 규칙 버전 s2-2026-11)

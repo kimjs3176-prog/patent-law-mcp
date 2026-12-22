@@ -15,6 +15,7 @@ from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field
 
 from patent_law_mcp.answer import day_text, days_left_text, lead
+from patent_law_mcp.dates import KDate
 from patent_law_mcp.config import today_kst
 
 from patent_law_mcp.policies.policy_manager import PolicyManager, ProfileName, policy_for, policy_manager
@@ -71,8 +72,8 @@ def process_invention_disclosure(
     is_within_official_duties: Optional[bool] = None,
     profile: Optional[ProfileName] = None,
     has_advance_succession_rule: Optional[bool] = None,
-    report_date: Optional[date] = None,
-    prior_publication_date: Optional[date] = None,
+    report_date: Optional[KDate] = None,
+    prior_publication_date: Optional[KDate] = None,
 ) -> Dict[str, Any]:
     """직무발명 신고를 접수하고 승계 심의 안건 초안을 만듭니다 (국유특허·공공연구기관·민간 기업 프로파일).
 
@@ -447,7 +448,7 @@ def evaluate_unutilized_free_license(
     has_prior_license: Optional[bool] = None,
     has_joint_patentee: Optional[bool] = None,
     joint_consent: Optional[bool] = None,
-    registration_date: Optional[date] = None,
+    registration_date: Optional[KDate] = None,
 ) -> Dict[str, Any]:
     """등록 후 일정 기간 실시되지 않은 국유특허의 무상 통상실시 해당 여부를 검토합니다.
 
@@ -572,7 +573,7 @@ def evaluate_exclusive_renewal(
     inventor_info_unavailable: Optional[bool] = None,
     revenue_insufficient_for_period: Optional[bool] = None,
     has_commercialization_record_or_effort: Optional[bool] = None,
-    contract_end_date: Optional[date] = None,
+    contract_end_date: Optional[KDate] = None,
 ) -> Dict[str, Any]:
     """국유특허 전용실시계약의 갱신 가능성을 고시 제10조(발명진흥법 제10조의2)에 따라 검토합니다.
 

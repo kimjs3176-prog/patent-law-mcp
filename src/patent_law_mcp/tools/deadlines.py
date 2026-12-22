@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from patent_law_mcp.answer import day_text, days_left_text, lead
 
+from patent_law_mcp.dates import KDate
 from patent_law_mcp.config import today_kst
 from patent_law_mcp.policies.policy_manager import policy_manager
 
@@ -84,11 +85,11 @@ def adjust_for_holidays(d: date, extra: frozenset = frozenset()) -> Dict[str, An
 
 
 def calculate_patent_deadline(
-    base_date: date,
+    base_date: KDate,
     preset: Optional[Preset] = None,
     months: Annotated[Optional[int], Field(ge=1, le=600)] = None,
     days: Annotated[Optional[int], Field(ge=1, le=3650)] = None,
-    extra_holidays: Optional[List[date]] = None,
+    extra_holidays: Optional[List[KDate]] = None,
 ) -> Dict[str, Any]:
     """특허 절차 기한을 특허법 제14조 방식(첫날 불산입, 역 계산, 공휴일·토요일·노동절이면 다음 날)으로 계산합니다.
 
@@ -136,10 +137,10 @@ def _term_end(application_date: date, right_type: str, extension_days: int) -> d
 
 
 def calculate_patent_term(
-    application_date: date,
+    application_date: KDate,
     right_type: RightType = "patent",
     extension_days: Annotated[int, Field(ge=0, le=3650)] = 0,
-    as_of: Optional[date] = None,
+    as_of: Optional[KDate] = None,
 ) -> Dict[str, Any]:
     """존속기간 만료일을 계산합니다 (특허: 출원일 후 20년이 되는 날, 실용신안: 10년).
 
@@ -226,17 +227,17 @@ def _late_fee(fees: Dict[str, Any], fee: int, due: date, today: date) -> Dict[st
 
 
 def calculate_annuity_schedule(
-    registration_date: date,
-    application_date: date,
+    registration_date: KDate,
+    application_date: KDate,
     paid_through_year: Annotated[Optional[int], Field(ge=3, le=30)] = None,
     right_type: RightType = "patent",
     extension_days: Annotated[int, Field(ge=0, le=3650)] = 0,
-    as_of: Optional[date] = None,
+    as_of: Optional[KDate] = None,
     upcoming: Annotated[int, Field(ge=1, le=20)] = 5,
-    additional_payment_expiry: Optional[date] = None,
-    supplementation_expiry: Optional[date] = None,
+    additional_payment_expiry: Optional[KDate] = None,
+    supplementation_expiry: Optional[KDate] = None,
     supplementation_required: bool = False,
-    extra_holidays: Optional[List[date]] = None,
+    extra_holidays: Optional[List[KDate]] = None,
     claims_count: Annotated[Optional[int], Field(ge=1, le=1000)] = None,
     ownership: Optional[Ownership] = None,
     fee_category: FeeCategory = "none",
@@ -472,13 +473,13 @@ def calculate_annuity_schedule(
 class PortfolioPatent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     patent_id: str = Field(..., min_length=1, description="관리번호 또는 등록번호")
-    registration_date: date = Field(..., description="설정등록일")
-    application_date: date = Field(..., description="출원일")
+    registration_date: KDate = Field(..., description="설정등록일")
+    application_date: KDate = Field(..., description="출원일")
     paid_through_year: Optional[int] = Field(None, ge=3, le=30, description="납부를 마친 마지막 연차. 모르면 비움")
     right_type: RightType = Field("patent", description="patent 또는 utility_model")
     extension_days: int = Field(0, ge=0, le=3650, description="존속기간 연장 일수")
-    additional_payment_expiry: Optional[date] = Field(None, description="첫 미납 연차의 확인된 추가납부기간 만료일")
-    supplementation_expiry: Optional[date] = Field(None, description="첫 미납 연차의 확인된 보전기간 만료일")
+    additional_payment_expiry: Optional[KDate] = Field(None, description="첫 미납 연차의 확인된 추가납부기간 만료일")
+    supplementation_expiry: Optional[KDate] = Field(None, description="첫 미납 연차의 확인된 보전기간 만료일")
     supplementation_required: bool = Field(False, description="보전기간이 적용될 수 있는데 만료일을 모르면 true")
     claims_count: Optional[int] = Field(None, ge=1, le=1000, description="청구항 수 (주면 다음 연차료 금액 계산)")
     ownership: Optional[Ownership] = Field(None, description="state(국가 단독 소유 — 특허료 면제) / joint_with_state(국가와 공유) / other(국가 아님). 모르면 비움")
@@ -487,7 +488,7 @@ class PortfolioPatent(BaseModel):
 
 def check_portfolio_annuities(
     patents: Annotated[List[PortfolioPatent], Field(min_length=1, max_length=500)],
-    as_of: Optional[date] = None,
+    as_of: Optional[KDate] = None,
     alert_days: Annotated[int, Field(ge=1, le=365)] = 90,
 ) -> Dict[str, Any]:
     """여러 특허의 다음 연차료 납부기한을 한 번에 계산해 기한이 가까운 순으로 정렬하고, 추가납부·회복 기간에 들어간 건을 표시합니다.
@@ -597,11 +598,11 @@ def _holder_hint(applicants: List[str]) -> Optional[str]:
 def check_patent_rights_status(
     patent_identifier: Annotated[str, Field(min_length=5, max_length=40)],
     number_type: Literal["auto", "application", "registration", "publication"] = "auto",
-    registration_date: Optional[date] = None,
+    registration_date: Optional[KDate] = None,
     paid_through_year: Annotated[Optional[int], Field(ge=3, le=30)] = None,
-    as_of: Optional[date] = None,
-    additional_payment_expiry: Optional[date] = None,
-    supplementation_expiry: Optional[date] = None,
+    as_of: Optional[KDate] = None,
+    additional_payment_expiry: Optional[KDate] = None,
+    supplementation_expiry: Optional[KDate] = None,
     supplementation_required: bool = False,
     extension_days: Annotated[int, Field(ge=0, le=3650)] = 0,
     refresh: bool = False,
