@@ -10,6 +10,7 @@ from typing import Annotated, Any, Dict, List
 
 from pydantic import Field
 
+from patent_law_mcp.answer import lead
 from patent_law_mcp.tools.claim_utils import is_dependent_claim, split_claim_elements
 from patent_law_mcp.tools.numeric_limits import compare_limits
 
@@ -25,8 +26,14 @@ _STOPWORDS |= {
     "the", "said", "and", "or", "of", "to", "for", "with", "from", "into", "onto", "on", "in", "at", "by", "an",
     "wherein", "comprising", "comprises", "including", "configured", "which", "that", "each", "least", "one", "plurality",
 }
-_NEGATION = re.compile(r"없이|없는|없음|없다|없으며|미적용|미사용|미장착|제외|않|아니|\bno\b|\bnot\b|\bwithout\b|\bnone\b|\blacks?\b")
+# '흔들리지 않게', '끊김 없이'는 그 구성이 없다는 뜻이 아니다
+_NEGATION = re.compile(r"(?<!끊김 )(?<!빈틈 )(?<!흔들림 )(?<!막힘 )(?<!손상 )(?<!중단 )없이|없는|없음|없다|없으며|미적용|미사용|미장착|제외|생략|불필요|배제|않(?!게|도록)|아니|\bno\b|\bnot\b|\bwithout\b|\bnone\b|\blacks?\b")
 _NEGATION_BEFORE = re.compile(r"\b(?:without|no|not|lacks?|free of|absence of)\b[\w\s-]{0,12}$")
+
+
+# '카메라를 쓰되 제어부는 없는'의 부정은 앞의 카메라에 걸리지 않는다
+_WINDOW_END = re.compile(r"[.,;\n]|으나\s|지만\s|되\s|며\s|는데\s|(?:하|되|두|쓰|있|없|이|갖추|시키)고\s(?!있)|\s대신")
+_LIST_REST = re.compile(r"(?:(?:와|과)?\s*,\s*[가-힣A-Za-z0-9]+(?=\s*,|\s+및\s))*(?:(?:와|과)?\s*,\s*)?")
 
 
 def _has_final_consonant(ch: str) -> bool:
@@ -44,6 +51,8 @@ def _keyword_pattern(keyword: str) -> str:
     """한 글자 낱말은 '물건' 속의 '물'처럼 다른 낱말의 일부와 맞지 않도록 낱말 경계와 조사까지 확인합니다."""
     if len(keyword) == 1 and not keyword.isascii():
         return rf"(?<![가-힣]){keyword}(?=(?:을|를|이|가|은|는|의|에|과|와|로|으로|에서|도|만)?(?![가-힣]))"
+    if keyword.isascii() and (m := re.fullmatch(r"([a-z]{3,})(?:ing|ed|es|s)", keyword.lower())):
+        return m.group(1)  # drying ↔ dry, sensors ↔ sensor
     return re.escape(keyword.lower())
 
 
@@ -59,9 +68,10 @@ def _stem(token: str) -> str:
 def _keywords(element: str) -> List[str]:
     if re.fullmatch(r"[가-힣]", element.strip()):
         return [element.strip()]  # '물', '배'처럼 한 글자로만 된 구성요소
+    element = re.sub(r"^\[(?:전제부|특징부)\]\s*", "", element)
     out: List[str] = []
     for tok in re.findall(r"[가-힣A-Za-z0-9]{2,}", element):
-        if tok.isdigit():
+        if tok.isdigit() or tok in _JOSA:  # '85℃에서'의 '에서'
             continue  # 수치는 compare_limits가 단위·대상과 함께 비교한다
         single = _single_syllable(tok)
         stem = single or _stem(tok)
@@ -75,8 +85,13 @@ def _present(keyword: str, spec: str) -> str:
     found = False
     for m in re.finditer(_keyword_pattern(keyword), spec):
         found = True
-        window = spec[m.end(): m.end() + 40]  # 같은 절 끝까지 (예: "급속 냉각 설비는 사용하지 않는다")
-        window = re.split(r"[.,;\n]|하며|하고|이며", window)[0]
+        rest = spec[m.end(): m.end() + 80]
+        if re.match(r"(?:을|를)?\s*대신(?![가-힣])", rest):
+            continue  # '제어부 대신 릴레이를 쓴다'
+        # '이송부, 카메라 및 제어부를 포함하지 않는다'의 부정은 나열한 모두에 걸린다
+        window = rest[_LIST_REST.match(rest).end():][:40]  # type: ignore[union-attr]
+        # 같은 절 끝까지 (예: "급속 냉각 설비는 사용하지 않는다")
+        window = _WINDOW_END.split(window)[0]
         before = re.split(r"[.,;\n]", spec[max(0, m.start() - 25): m.start()])[-1]
         if not _NEGATION.search(window) and not _NEGATION_BEFORE.search(before):
             return "present"
@@ -154,7 +169,18 @@ def verify_tech_transfer_scope_match(
     if unknown_limits:
         verdict += f" 제품에서 확인할 수치: {', '.join(unknown_limits)}."
 
-    return {
+    gaps = [
+        f"{re.sub(r'^.(?:전제부|특징부).', '', e['claim_statement']).strip()[:30]}({e['company_product_status'].split(' (')[0]})"
+        for e in results if not e["is_matched"]
+    ]
+    conclusion = f"구성요소 {len(results)}개 중 {matched_count}개가 제품 설명과 대응합니다."
+    if gaps:
+        conclusion += f" 대응이 확인되지 않은 구성: {', '.join(gaps[:5])}{f' 외 {len(gaps) - 5}개' if len(gaps) > 5 else ''}."
+    if unknown_limits:
+        conclusion += f" 제품에서 확인할 수치: {', '.join(unknown_limits)}."
+    if dependent:
+        conclusion = "종속항만 입력돼 상위 항의 구성은 대조하지 않았습니다. " + conclusion
+    return lead({
         **({"warnings": ["입력한 청구항은 다른 항을 인용하는 종속항입니다. 상위 항의 구성은 대조하지 않았습니다."]} if dependent else {}),
         "claimed_subject_matter": subject or "미확인",
         "verified_elements": results,
@@ -162,5 +188,5 @@ def verify_tech_transfer_scope_match(
         "licensing_necessity_evaluation": verdict,
         "method_note": "키워드와 수치 대조이며 동의어·상위개념·균등물은 판단하지 못합니다. 수치는 대상(예: 밀가루, 건조)과 단위가 함께 적힌 경우만 비교합니다. 부정 표현('~없이', '~미적용')은 불일치로 봅니다.",
         "disclaimer": "기술이전 상담용 1차 검토 자료이며, 침해 여부 판단은 변리사 감정을 거쳐야 합니다.",
-    }
+    }, conclusion + " 키워드 1차 대조이며 침해 판단이 아닙니다.")
 

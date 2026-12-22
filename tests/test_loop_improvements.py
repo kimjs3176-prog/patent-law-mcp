@@ -865,3 +865,27 @@ def test_spaced_publication_label():
 def test_contract_wording_table(text, item, status):
     found = _contract_items(text, "exclusive")[item]
     assert found["status"] == status, found
+
+
+@pytest.mark.parametrize("spec,matched", [
+    ("이송부와 카메라를 쓰되 제어부는 없는 선별기", [True, True, False]),
+    ("이송부, 카메라 및 제어부를 포함하지 않는다", [False, False, False]),
+    ("이송부, 카메라를 갖추고 제어부는 생략했다", [True, True, False]),
+    ("이송부가 있고, 카메라가 흔들리지 않게 고정하며 제어부 대신 릴레이를 쓴다", [True, True, False]),
+    ("카메라와 제어부를 두고 이송부는 두고 있지 않다", [False, True, True]),
+    ("카메라로 끊김 없이 촬영하고 이송부 및 제어부를 갖춘다", [True, True, True]),
+])
+def test_negation_applies_to_its_own_component(spec, matched):
+    from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
+
+    r = verify_tech_transfer_scope_match("이송부; 카메라; 및 제어부;를 포함하는 선별 장치.", spec)
+    assert [e["is_matched"] for e in r["verified_elements"]] == matched
+    assert f"3개 중 {sum(matched)}개" in r["conclusion"] and ("제어부(명시적 부정)" in r["conclusion"]) is not matched[2]
+
+
+def test_particle_after_temperature_is_not_a_keyword():
+    from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
+
+    r = verify_tech_transfer_scope_match("곡물을 수침하는 단계; 및 80~90℃에서 증자하는 단계;를 포함하는 떡 제조방법.", "쌀을 물에 불린 뒤 85℃에서 찐다")
+    assert r["verified_elements"][1]["keywords"] == ["증자"] and not r["verified_elements"][1]["is_matched"]
+    assert "확인할 수치: 증자 80~90℃" in r["conclusion"]
