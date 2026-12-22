@@ -727,3 +727,26 @@ def test_contract_evidence_is_the_sentence_that_decided_the_status():
 ])
 def test_product_transfer_is_not_license_transfer(text, status):
     assert _contract_items(text)["재실시권"]["status"] == status
+
+
+def test_typical_exclusive_contract_form_passes():
+    """각 호로 나눈 해지 사유, 실시현황 통보, 통상실시권 허락 제한, '기간 : 3년' 표기를 읽는다."""
+    from pathlib import Path
+
+    text = (Path(__file__).parent / "fixtures" / "contract_exclusive.txt").read_text(encoding="utf-8")
+    items = _contract_items(text, "exclusive")
+    assert {c["status"] for c in items.values()} == {"PASS"}, items
+    assert "2년 이내에 실시하지" in items["불실시 해지특약"]["evidence"]
+    low = _contract_items(text.replace("최소실시료 금 삼백만원(₩3,000,000)", "최소실시료 금 이백만원"), "exclusive")
+    assert low["전용실시 최소실시료 3,000,000원 이상·60일 이내 납부"]["status"] == "FAIL"  # 앞의 총 실시료 금액과 섞지 않음
+    longer = _contract_items(text.replace("계약체결일로부터 3년", "계약체결일로부터 5년"), "exclusive")
+    assert longer["계약기간 3년 이내"]["status"] == "REVIEW"
+
+
+@pytest.mark.parametrize("text", [
+    "을이 전용실시권 설정등록을 하지 못한 경우 비용은 을이 부담한다.",
+    "갑은 제3자에게 통상실시권을 허락할 수 없다.",
+    "갑의 승인을 받아 을에게 통상실시권을 허락한다.",
+])
+def test_licensor_duty_is_not_sublicense_limit(text):
+    assert _contract_items(text, "exclusive")["재실시권"]["status"] == "WARNING"

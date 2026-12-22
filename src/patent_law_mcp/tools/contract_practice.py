@@ -273,9 +273,24 @@ def _period_months(sentence: str) -> List[int]:
 
 
 def _sentences(text: str) -> List[str]:
-    # "2027. 1. 1." 같은 날짜의 마침표에서는 나누지 않는다
-    parts = re.split(r"(?<=[.。])(?!(?<=\d\.)\s*\d)\s+|\n+|(?=[①②③④⑤⑥⑦⑧⑨⑩])", text)
+    # "2027. 1. 1." 같은 날짜나 "1. 특허번호" 같은 호 번호의 마침표에서는 나누지 않는다
+    parts = re.split(r"(?<=[.。])(?<!\d\.)(?<!^[가-하]\.)\s+|\n+|(?=[①②③④⑤⑥⑦⑧⑨⑩])", text)
     return [re.sub(r"\s+", " ", p).strip() for p in parts if p and p.strip()]
+
+
+_LIST_ITEM = re.compile(r"(?:\d{1,2}[.)]|[가-하][.)]|\(\d{1,2}\)|[-•·○])\s*(?!\d)")
+
+
+def _with_list_header(sents: List[str]) -> List[str]:
+    """'다음 각 호의 경우 해지할 수 있다' 뒤에 줄로 나열한 각 호에 그 앞 문장을 붙여 한 문장으로 만듭니다."""
+    out, header = [], ""
+    for s in sents:
+        if _LIST_ITEM.match(s):
+            out.append(f"{header} {s}" if header else s)
+            continue
+        header = s if re.search(r"다음\s*(?:의\s*)?(?:각\s*)?(?:호|목|사항|사유|경우)|아래", s) else ""
+        out.append(s)
+    return out
 
 
 def _clauses(sentence: str) -> List[str]:
@@ -384,15 +399,18 @@ def review_licensing_contract(
         excl = pm.section("exclusive_licensing")
         min_royalty, deadline = excl["minimum_royalty_amount"], excl["payment_deadline_days"]
         name = f"전용실시 최소실시료 {min_royalty:,}원 이상·{deadline}일 이내 납부 ({art['exclusive_minimum_royalty']})"
-        hits = _hits(sents, r"최소\s*실시료|선급\s*(?:기술료|실시료)|계약금")
+        min_pattern = r"최소\s*실시료|선급\s*(?:기술료|실시료)|계약금"
+        hits = _hits(sents, min_pattern)
         if not hits:
             checklist.append(_item(name, "WARNING", "최소실시료 조항이 없습니다."))
         elif bad := next((s for s in hits if re.search(r"면제|감면|(?:납부|부과|징수|받)지\s*" + _NOT, s)), None):
             checklist.append(_item(name, "REVIEW", "최소실시료를 면제·감면하는 문구가 있습니다.", bad))
         else:
             # 최소실시료 문장에 처음 나오는 금액·기간을 그 조항의 값으로 본다 (연체료 등 다른 금액과 섞지 않음)
-            amounts = next((a for s in hits if (a := _amounts(s))), [])
-            days = next((d for s in hits if (d := _durations_days(s))), [])
+            # "총 실시료 1,200만원 중 최소실시료 200만원"처럼 앞에 다른 금액이 있으면 최소실시료 뒤의 금액을 먼저 본다
+            tails = [s[re.search(min_pattern, s).start():] for s in hits]  # type: ignore[union-attr]
+            amounts = next((a for s in [*tails, *hits] if (a := _amounts(s))), [])
+            days = next((d for s in [*tails, *hits] if (d := _durations_days(s))), [])
             # 일수 없이 '2개월 이내'로만 적은 납부 기한: 두 달은 59~62일이라 60일을 넘을 수 있다
             pay_months = [] if days else next((m for s in hits if (m := _durations_months(s, r"\s*(?:이내|안에|내에)"))), [])
             months_unclear = bool(pay_months) and 31 * pay_months[0] > deadline
@@ -416,7 +434,7 @@ def review_licensing_contract(
                 checklist.append(_item(name, "PASS", "금액·기한이 기준을 충족합니다.", hits[0]))
 
     name = f"불실시 해지특약 ({practice['due_diligence_years']}년 내 미착수 시 해지)"
-    hits = _hits(sents, r"불실시|착수하지|실시하지\s*(?:아니|않)|사업화하지\s*(?:아니|않)")
+    hits = _hits(_with_list_header(sents), r"불실시|착수하지|실시하지\s*(?:아니|않)|사업화하지\s*(?:아니|않)")
     hits = [s for s in hits if re.search(r"해지|해제", s)]
     if not hits:
         checklist.append(_item(name, "WARNING", "불실시를 이유로 한 해지 조항이 없습니다."))
@@ -435,7 +453,7 @@ def review_licensing_contract(
         checklist.append(_item(name, "PASS", "불실시 해지 조항이 있습니다.", hits[0]))
 
     name = "매출 보고 및 장부 열람권"
-    hits = _hits(sents, r"매출|장부|회계|실사|열람|(?:판매|실시|생산|사업화)\s*실적")
+    hits = _hits(sents, r"매출|장부|회계|실사|열람|(?:판매|실시|생산|제조|사업화)\s*(?:실적|현황|수량|보고)")
     if not hits:
         checklist.append(_item(name, "WARNING", "매출 보고·장부 열람 조항이 없습니다. 사후 감사 지적 대상이 될 수 있습니다."))
     elif bad := next((s for s in hits if re.search(
@@ -444,14 +462,21 @@ def review_licensing_contract(
         s,
     )), None):
         checklist.append(_item(name, "REVIEW", "보고·열람 의무를 배제하는 문구가 있습니다.", bad))
-    elif not (duties := _hits(hits, r"보고|제출|열람|실사")):
+    elif not (duties := _hits(hits, r"보고|제출|통보|열람|실사")):
         checklist.append(_item(name, "REVIEW", "관련 단어는 있으나 보고·열람 의무 문장을 찾지 못했습니다.", hits[0]))
     else:
         checklist.append(_item(name, "PASS", "매출 보고 또는 장부 열람 조항이 있습니다.", duties[0]))
 
     name = "재실시권(Sub-license)·양도 제한"
     # "특허를 생산·사용·양도할 수 있다"의 양도는 제품을 넘기는 실시행위(특허법 제2조 제3호)이지 실시권 양도가 아니다
+    # 전용실시권자의 "통상실시권을 허락할 수 없다"·"실시권을 이전할 수 없다"도 같은 제한이다 (갑이 스스로 지는 의무는 뺌)
+    limits_license = r"실시권(?:을|의|에)?\s*(?:제3자에게\s*|타인에게\s*)?(?:이전|허락(?!\s*받)|설정(?!\s*등록)|처분)"
+    licensor = r"^(?:제\s*\d+\s*조\s*(?:\([^)]*\))?\s*)?[①-⑩]?\s*[\"“'‘]?갑[\"”'’]?\s*(?:은|이)"
     hits = [
+        s for s in _hits(sents, limits_license)
+        if re.search(_CANNOT + r"|못|금지|승인|동의", s) and not re.search(licensor + r"|을[\"”'’]?\s*에게", s)
+    ]
+    hits += [
         s for s in _hits(sents, r"재실시|제3자에게\s*(?:실시|양도)|양도")
         if re.search(r"재실시|제3자에게\s*(?:실시|양도)|양도", s if re.search(_CANNOT + r"|못|금지|승인|동의", s) else re.sub(_PRACTICE_ACTS, "", s))
     ]
@@ -479,7 +504,7 @@ def review_licensing_contract(
         checklist.append(_item(name, "PASS", "재실시권·양도 제한 조항이 있습니다.", limits[0]))
 
     name = "계약 기간·실시 범위 명시"
-    has_term = _hits(sents, r"(?:계약|실시|유효)\s*기간")
+    has_term = _hits(sents, r"(?:계약|실시|유효)\s*기간|(?<![가-힣])(?<![가-힣]\s)기간\s*[:：]")
     has_scope = _hits(sents, r"실시(?:권)?(?:의)?\s*(?:지역|범위|분야)|지역|분야") or [
         s for s in _hits(sents, r"대한민국\s*(?:내|영역|영토|전역|전체)|국내(?:에서|에\s*한|로\s*한)") if re.search(r"실시|생산|제조|판매|사용", s)
     ]
@@ -495,23 +520,25 @@ def review_licensing_contract(
         # "2026년 1월 1일" 같은 날짜의 연도는 기간이 아니다. "3년 6개월", "36개월"은 개월로 합산
         # 같은 문장에 적힌 특허권 존속기간은 계약기간이 아니므로 뺀다
         terms = [re.sub(r"존속\s*기간(?:은|이|\s|\()*(?:" + _DATE_RANGE_RE.pattern + r"|\d{1,2}\s*년)", "존속기간", s) for s in has_term]
-        months = [m for s in terms for m in [*_durations_months(s), *_period_months(s)]]
+        by_sentence = [([*_durations_months(t), *_period_months(t)], s) for t, s in zip(terms, has_term)]
+        months = [m for found, _ in by_sentence for m in found]
+        term_evidence = max((x for x in by_sentence if x[0]), key=lambda x: max(x[0]))[1] if months else None
         if not months:
             checklist.append(_item(name, "REVIEW", "계약기간을 연·개월 단위 숫자로 찾지 못했습니다.", has_term[0] if has_term else None))
         elif max(months) > max_years * 12:
             checklist.append(_item(
                 name, "REVIEW",
                 f"계약기간 {_fmt_months(max(months))}은 {max_years}년을 넘습니다. 준비기간 1년 이상 또는 존속기간 4년 내 만료 사유가 있을 때만 연장할 수 있습니다.",
-                has_term[0],
+                term_evidence,
             ))
         else:
-            checklist.append(_item(name, "PASS", f"계약기간 {_fmt_months(max(months))}.", has_term[0]))
+            checklist.append(_item(name, "PASS", f"계약기간 {_fmt_months(max(months))}.", term_evidence))
 
         name = f"계약서 필수 기재 — 권리 표시·금액·지급방법 ({art['contract_items']} 제2항)"
         gaps = [label for label, pattern in (
             ("처분하려는 권리의 표시(특허번호)", r"(?<!\d)(?:10|20|30)\s*-\s*(?:\d{4}\s*-\s*)?\d{7}|(?:특허|등록|출원)\s*(?:번호)?\s*제?\s*\d{6,}"),
             ("처분금액(실시료)", r"실시료|기술료|처분\s*금액|대금|무상"),
-            ("지급방법·납부 시기", r"(?:납부|지급|납입|입금)(?:하|한|할|기한|방법|시기|일)|무상"),
+            ("지급방법·납부 시기", r"(?:납부|지급|납입|입금)\s*(?:하|한|할|기한|방법|시기|일|$)|무상"),
         ) if not _hits(sents, pattern)]
         if gaps:
             checklist.append(_item(name, "WARNING", f"{', '.join(gaps)}을(를) 찾지 못했습니다. 별지에 적었다면 별지를 확인하십시오."))
