@@ -996,3 +996,22 @@ def test_contract_heading_alone_is_not_a_clause():
     full = _contract_items("제5조(불실시 해지)\n2년간 실시하지 않으면 해지할 수 있다.\n제6조(매출 보고)\n을은 매출을 보고한다.")
     assert full["불실시 해지특약"]["status"] == "PASS" and full["불실시 해지특약"]["evidence"].startswith("2년간")
     assert full["매출 보고 및 장부 열람권"]["evidence"] == "을은 매출을 보고한다."
+
+
+@pytest.mark.parametrize("given,full", [
+    ("직무발명규정", "국가공무원 등 직무발명의 처분ㆍ관리 및 보상 등에 관한 규정"),
+    ("직무발명 규정 시행규칙", "국가공무원 등 직무발명의 처분ㆍ관리 및 보상 등에 관한 규정 시행규칙"),
+    ("부정경쟁방지법", "부정경쟁방지 및 영업비밀보호에 관한 법률"),
+    ("발명진흥법시행령", "발명진흥법 시행령"), ("특허법", "특허법"), ("발명진흥법 시행령", "발명진흥법 시행령"),
+])
+def test_law_name_short_forms(given, full):
+    from patent_law_mcp.tools.law_lookup import _normalize_law_name
+
+    assert _normalize_law_name(given) == full
+
+
+def test_annex_is_directed_to_form_tool():
+    from patent_law_mcp.tools.law_lookup import article_code
+
+    with pytest.raises(ValueError, match="law_attached_form"):
+        article_code("별표 1")
