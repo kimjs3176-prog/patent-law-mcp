@@ -264,7 +264,7 @@ register(
 register(
     ground_summary_figures,
     "ground_summary_figures",
-    "작성된 요약문에서 원문에 없는 효과 수치('30% 절감', '2배 향상', '3시간 단축' 등)가 든 문장을 '추가 검증 필요'로 교체 "
+    "작성된 요약문에서 원문에 없는 효과 수치('30% 절감', '2배 향상', '3시간 단축' 등)를 빼고 그 서술어만 '확인이 필요하다'로 완화 "
     "(patent-summary-wizard summaryGrounding 규칙)",
 )
 register(

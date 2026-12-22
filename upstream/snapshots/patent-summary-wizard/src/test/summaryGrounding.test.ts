@@ -6,11 +6,28 @@ const summaryOf = (body: string, section = "발명요약 및 특징") => `## ${s
 const source = { abstract: "이 장치는 에너지를 절감하는 장치이다.", claims: ["1. 에너지 절감용 장치로서 제어부를 포함하는 장치."] };
 
 describe("performance grounding", () => {
-  it("removes invented 30% savings without asserting significant improvement", () => {
+  it.each([
+    ["비용을 30% 절감 효과를 기대할 수 있다.", "비용을 절감하는지 확인이 필요한 효과를 기대할 수 있다."],
+    ["30% 높은 수율을 보인다.", "높은지 확인이 필요한 수율을 보인다."],
+    ["수율이 2배 높아 후속 처리가 쉽다.", "수율이 높은지는 확인이 필요해 후속 처리가 쉽다."],
+    ["비용을 3시간 절감 효과를 기대할 수 있다.", "비용을 절감하는지 확인이 필요한 효과를 기대할 수 있다."],
+    ["손실률이 30% 낮은 제품을 선별한다.", "손실률이 낮은지 확인이 필요한 제품을 선별한다."],
+  ])("keeps rejected-figure modifiers grammatical: %s", (input, expected) => {
+    const result = stripUnsupportedEffectFigures(summaryOf(input), source);
+    expect(result).toBe(summaryOf(expected));
+    expect(stripUnsupportedEffectFigures(result, source)).toBe(result);
+  });
+  it("preserves supported noun and adjective modifiers without an unsupported magnitude", () => {
+    expect(stripUnsupportedEffectFigures(summaryOf("에너지를 30% 절감 효과를 기대할 수 있다."), source))
+      .toBe(summaryOf("에너지를 절감 효과를 기대할 수 있다."));
+    expect(stripUnsupportedEffectFigures(summaryOf("30% 높은 수율을 보인다."), { abstract: "높은 수율을 보인다." }))
+      .toBe(summaryOf("높은 수율을 보인다."));
+  });
+  it("removes invented 30% savings while retaining the source-supported qualitative effect", () => {
     const result = stripUnsupportedEffectFigures(summaryOf("에너지를 30% 절감한다."), source);
     expect(result).not.toContain("30%");
     expect(result).not.toContain("유의미");
-    expect(result).toContain("추가 검증");
+    expect(result).toContain("에너지를 절감한다.");
   });
   it("does not use ingredient concentration as evidence of 30% savings", () => {
     const result = stripUnsupportedEffectFigures(summaryOf("비용을 30% 절감한다."), { claims: ["설탕 30%를 포함하는 조성물."] });
@@ -45,6 +62,28 @@ describe("performance grounding", () => {
   });
   it("removes figures written after the performance verb", () => {
     expect(stripUnsupportedEffectFigures(summaryOf("에너지 절감률은 30%이다."), source)).not.toContain("30%");
+  });
+  it("preserves the field, use scenario and non-numeric clause instead of replacing a sentence", () => {
+    const result = stripUnsupportedEffectFigures(summaryOf("식품 공장에서 발효기를 사용해 에너지를 30% 절감하며, 온도 제어부로 발효 조건을 관리한다.", "농산업활용 가능성"), source);
+    expect(result).toContain("식품 공장에서 발효기를 사용해 에너지를 절감하며, 온도 제어부로 발효 조건을 관리한다.");
+    expect(result).not.toContain("30%");
+  });
+  it("does not assert an unsupported improvement but keeps the independent explanation", () => {
+    const result = stripUnsupportedEffectFigures(summaryOf("비용을 30% 절감하며, 온도 제어부로 발효 조건을 관리한다."), source);
+    expect(result).toContain("비용을 절감하는지는 확인이 필요하며, 온도 제어부로 발효 조건을 관리한다.");
+    expect(result).not.toContain("30%");
+  });
+  it("does not treat a worsening source metric as evidence of improvement", () => {
+    const result = stripUnsupportedEffectFigures(summaryOf("에너지를 30% 절감한다."), { abstract: "에너지 소비가 증가한다." });
+    expect(result).toContain("절감하는지는 확인이 필요하다");
+  });
+  it("preserves bold spans, paragraph breaks and use labels across repeated corrections", () => {
+    const input = summaryOf("**청구항 명시 용도: 발효**. **에너지를 30% 절감하며**, 온도 제어부로 발효 조건을 관리한다.\n\n수율이 2배 향상되며, 발효물을 분리한다.", "농산업활용 가능성");
+    const result = stripUnsupportedEffectFigures(input, source);
+    expect(result).toContain("**청구항 명시 용도: 발효**.");
+    expect(result).toContain("**에너지를 절감하며**");
+    expect(result).toContain("\n\n수율이 향상하는지는 확인이 필요하며, 발효물을 분리한다.");
+    expect(stripUnsupportedEffectFigures(result, source)).toBe(result);
   });
 });
 

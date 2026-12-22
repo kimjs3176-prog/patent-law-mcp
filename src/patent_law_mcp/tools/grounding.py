@@ -1,7 +1,7 @@
 """요약문 수치 근거 확인
 
-작성된 요약문에서 원문에 정량 근거가 없는 효과 수치('30% 절감', '2배 향상' 등)를 찾아 해당 문장을
-'추가 검증 필요' 문장으로 바꿉니다. 판정 규칙은 patent-summary-wizard summaryGrounding.ts를 옮긴 것입니다
+작성된 요약문에서 원문에 정량 근거가 없는 효과 수치('30% 절감', '2배 향상' 등)를 찾아 수치를 빼고,
+그 서술어만 '확인이 필요하다'로 완화합니다 (원문에 같은 방향의 정성 표현이 있으면 서술어는 유지). 판정 규칙은 patent-summary-wizard summaryGrounding.ts를 옮긴 것입니다
 (upstream/summary_grounding.py, scripts/sync_upstream.py로 변경 추적).
 """
 
@@ -36,8 +36,8 @@ def ground_summary_figures(
     source_text: Annotated[str, Field(min_length=1, max_length=300_000)],
     section_mode: SectionMode = "auto",
 ) -> Dict[str, Any]:
-    """작성된 요약문에서 원문에 없는 효과 수치('30% 절감', '2배 향상', '3시간 단축', '99% 이상의 신뢰도' 등)를 찾아,
-    해당 문장을 '원문에 정량 근거가 없어 추가 검증이 필요하다'로 바꿉니다. (patent-summary-wizard summaryGrounding 포팅)
+    """작성된 요약문에서 원문에 없는 효과 수치('30% 절감', '2배 향상', '3시간 단축', '99% 이상의 신뢰도' 등)를 찾아
+    수치를 빼고 그 서술어만 '확인이 필요하다'로 완화합니다. 같은 문장의 다른 설명은 그대로 둡니다. (patent-summary-wizard summaryGrounding 포팅)
 
     원문의 같은 지표 문장에 같은 수치가 있을 때만 수치를 남깁니다 (성분 농도 등 다른 맥락의 같은 숫자는 근거로 보지 않음).
 

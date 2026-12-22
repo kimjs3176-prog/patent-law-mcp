@@ -2,7 +2,7 @@
 
 - patent-summary-wizard/src/test/summaryGrounding.test.ts
 - patent-summary-wizard/src/test/trlConsistency.test.ts, trlStage.test.ts, trlReasonStage.test.ts
-- patent-video-skill/scripts/kipris.py api_check·holders_from_text (업스트림 테스트 없음, 원본 규칙대로 작성)
+- patent-video-skill/toolkit/scripts/kipris.py api_check·holders_from_text (업스트림 테스트 없음, 원본 규칙대로 작성)
 업스트림 테스트가 바뀌면 이 파일도 같이 고쳐 Python 포팅이 같은 결과를 내는지 확인합니다.
 """
 
@@ -26,9 +26,48 @@ SOURCE = S(abstract="이 장치는 에너지를 절감하는 장치이다.", cla
 
 
 # ---------------------------------------------------------------- summaryGrounding.test.ts
-def test_removes_invented_savings_without_asserting_significance():
+@pytest.mark.parametrize("text,expected", [
+    ("비용을 30% 절감 효과를 기대할 수 있다.", "비용을 절감하는지 확인이 필요한 효과를 기대할 수 있다."),
+    ("30% 높은 수율을 보인다.", "높은지 확인이 필요한 수율을 보인다."),
+    ("수율이 2배 높아 후속 처리가 쉽다.", "수율이 높은지는 확인이 필요해 후속 처리가 쉽다."),
+    ("비용을 3시간 절감 효과를 기대할 수 있다.", "비용을 절감하는지 확인이 필요한 효과를 기대할 수 있다."),
+    ("손실률이 30% 낮은 제품을 선별한다.", "손실률이 낮은지 확인이 필요한 제품을 선별한다."),
+])
+def test_rejected_figure_modifiers_stay_grammatical(text, expected):
+    r = strip(summary_of(text), SOURCE)
+    assert r == summary_of(expected)
+    assert strip(r, SOURCE) == r
+
+
+def test_supported_modifiers_lose_only_the_magnitude():
+    assert strip(summary_of("에너지를 30% 절감 효과를 기대할 수 있다."), SOURCE) == summary_of("에너지를 절감 효과를 기대할 수 있다.")
+    assert strip(summary_of("30% 높은 수율을 보인다."), S(abstract="높은 수율을 보인다.")) == summary_of("높은 수율을 보인다.")
+
+
+def test_removes_invented_savings_but_keeps_supported_qualitative_effect():
     r = strip(summary_of("에너지를 30% 절감한다."), SOURCE)
-    assert "30%" not in r and "유의미" not in r and "추가 검증" in r
+    assert "30%" not in r and "유의미" not in r and "에너지를 절감한다." in r
+
+
+def test_keeps_non_numeric_clauses():
+    r = strip(summary_of("식품 공장에서 발효기를 사용해 에너지를 30% 절감하며, 온도 제어부로 발효 조건을 관리한다.", "농산업활용 가능성"), SOURCE)
+    assert "식품 공장에서 발효기를 사용해 에너지를 절감하며, 온도 제어부로 발효 조건을 관리한다." in r
+    r = strip(summary_of("비용을 30% 절감하며, 온도 제어부로 발효 조건을 관리한다."), SOURCE)
+    assert "비용을 절감하는지는 확인이 필요하며, 온도 제어부로 발효 조건을 관리한다." in r
+
+
+def test_worsening_source_metric_is_not_evidence():
+    r = strip(summary_of("에너지를 30% 절감한다."), S(abstract="에너지 소비가 증가한다."))
+    assert "절감하는지는 확인이 필요하다" in r
+
+
+def test_keeps_bold_paragraphs_and_labels_and_is_idempotent():
+    text = summary_of("**청구항 명시 용도: 발효**. **에너지를 30% 절감하며**, 온도 제어부로 발효 조건을 관리한다.\n\n"
+                      "수율이 2배 향상되며, 발효물을 분리한다.", "농산업활용 가능성")
+    r = strip(text, SOURCE)
+    assert "**청구항 명시 용도: 발효**." in r and "**에너지를 절감하며**" in r
+    assert "\n\n수율이 향상하는지는 확인이 필요하며, 발효물을 분리한다." in r
+    assert strip(r, SOURCE) == r
 
 
 def test_ingredient_concentration_is_not_evidence():
@@ -175,7 +214,13 @@ def test_gazette_holders_keep_corp_prefix_and_one_word_names():
     assert holders_from_text("(73) 특허권자\n(주)한국바이오 서울특별시 강남구 테헤란로 1\n(72) 발명자")[0] == ["(주)한국바이오"]
 
 
-# ---------------------------------------------------------------- patent-video-skill scripts/kipris.py api_check
+def test_gazette_holders_foreign_address_institute_and_digit_names():
+    txt = ("(73) 특허권자\n3M 이노베이티브 프로퍼티즈 컴파니\n미국 캘리포니아 94043 마운틴뷰\n충청남도 농업기술원\n"
+           "충청남도 예산군 신암면 추사로 167\n12345\n(72) 발명자\n홍길동")
+    assert holders_from_text(txt) == (["3M 이노베이티브 프로퍼티즈 컴파니", "충청남도 농업기술원"], "73")
+
+
+# ---------------------------------------------------------------- patent-video-skill toolkit/scripts/kipris.py api_check
 def _hdr(ok, code="", msg=""):
     return ET.fromstring(f"<response><header><successYN>{ok}</successYN><resultCode>{code}</resultCode>"
                          f"<resultMsg>{msg}</resultMsg></header><body><items/></body></response>")

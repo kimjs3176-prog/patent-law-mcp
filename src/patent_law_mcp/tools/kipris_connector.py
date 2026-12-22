@@ -6,7 +6,7 @@
   KIPRIS 키가 있으면 확인된 출원번호로 KIPRIS 공식 서지를 이어서 조회합니다.
 - 어느 경로로도 확인하지 못하면 다른 특허나 가상 데이터를 대신 돌려주지 않고 found=False와 사유를 반환합니다.
 
-KIPRIS 응답 구조는 patent-video-skill/scripts/kipris.py의 parse()와 같은 경로를 사용합니다.
+KIPRIS 응답 구조는 patent-video-skill/toolkit/scripts/kipris.py의 parse()와 같은 경로를 사용합니다.
 """
 
 import re
@@ -228,7 +228,7 @@ class KiprisKeyError(LookupError):
 
 
 # KIPRIS는 오류도 HTTP 200과 <successYN>N</successYN>로 답한다. 아래 resultCode는 인증키·호출 한도 오류다.
-# 포팅 원본: patent-video-skill/scripts/kipris.py (_KEY_CODES, _KEY_MSG, api_check)
+# 포팅 원본: patent-video-skill/toolkit/scripts/kipris.py (_KEY_CODES, _KEY_MSG, api_check)
 _KEY_CODES = {"20", "21", "22", "30", "31", "32", "33"}
 _KEY_MSG = re.compile(r"KEY|LIMITED_NUMBER|ACCESS_DENIED|EXPIRED|UNREGISTERED_IP|UNSIGNED|서비스\s*키|인증\s*키|트래픽|한도", re.I)
 KEY_ERROR_HELP = ("커넥터 요청 헤더 x-api-key에 넣은 본인 KIPRIS 키(로컬 실행은 KIPRIS_API_KEY)가 맞는지, "
