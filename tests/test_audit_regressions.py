@@ -39,6 +39,7 @@ def test_foreign_rights_do_not_use_korean_calculators(monkeypatch, identifier, c
     monkeypatch.setattr(deadlines, "calculate_patent_term", term)
     monkeypatch.setattr(deadlines, "calculate_annuity_schedule", annuity)
     result = check_patent_rights_status(identifier, paid_through_year=3)
+    assert ("국제공개" if country == "WO" else "해외 특허") in result["conclusion"]
     assert "error" in result["term"] and "error" in result["annuity"]
     assert result["country"] != "KR"
     term.assert_not_called()

@@ -87,7 +87,8 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
             raise ValueError(f"'{identifier}'은(는) 인식할 수 없는 번호 형식입니다. 예: 10-2010-0062402(출원), 10-1070281(등록)")
 
     if len(digits) in (9, 13) and digits.startswith("20"):
-        raise ValueError("실용신안(20-)은 지원하지 않습니다. 특허(10-) 번호를 입력하십시오.")
+        raise ValueError("실용신안(20-)은 지원하지 않습니다. 특허(10-) 번호를 입력하십시오. "
+                         "실용신안의 존속기간·등록료는 출원일과 등록일을 넣어 calculate_annuity_schedule(right_type='utility_model')로 계산할 수 있습니다.")
 
     if len(digits) == 9 and digits.startswith("30"):
         raise ValueError("디자인(30-)은 지원하지 않습니다. 특허(10-) 번호를 입력하십시오.")
