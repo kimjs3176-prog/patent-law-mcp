@@ -382,3 +382,21 @@ def test_number_label_decides_kind(text, kind, display):
     assert (n.kind, n.display) == (kind, display)
     # 호출자가 종류를 직접 지정하면 그 값이 우선
     assert parse_kr_patent_number("공개번호 10-2011-0091428", "application").kind == "application"
+
+
+def test_bid_notice_already_past_suggests_new_bid_date(monkeypatch):
+    from patent_law_mcp.tools import national_disposal as nd
+
+    monkeypatch.setattr(nd, "today_kst", lambda: date(2026, 12, 22))
+    late = nd.plan_national_disposal("exclusive", bid_date=date(2026, 12, 30))
+    assert late["bid_notice"]["earliest_feasible_bid_date"] == "2027-01-22"  # 공고일 다음 날부터 만 30일
+    assert "입찰일을 늦춰야" in late["conclusion"] and "하면 안전" not in late["conclusion"]
+    ok = nd.plan_national_disposal("exclusive", bid_date=date(2027, 1, 22))
+    assert "earliest_feasible_bid_date" not in ok["bid_notice"] and "2026-12-22" in ok["conclusion"]
+
+
+def test_lapsed_annuity_conclusion_is_plain():
+    from patent_law_mcp.tools.deadlines import calculate_annuity_schedule
+
+    r = calculate_annuity_schedule(date(2022, 3, 2), date(2020, 1, 5), 3, as_of=date(2026, 2, 2), ownership="other")
+    assert r["conclusion"].startswith("4년차분을") and "소멸했을 가능성" in r["conclusion"] and "정당한 사유" in r["conclusion"]

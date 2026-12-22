@@ -13,7 +13,7 @@
 import calendar
 from datetime import date, timedelta
 from fractions import Fraction
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 
 from pydantic import Field
 
@@ -295,6 +295,14 @@ DisposalType = Literal["non_exclusive", "exclusive", "sale"]
 Handler = Literal["kipo", "trustee"]
 
 
+def _earliest_bid_date(today: date, notice_by: Callable[[date], date]) -> date:
+    """오늘(휴일이면 다음 업무일) 공고할 때 안전한 가장 이른 입찰일. 입찰일도 업무일로 잡습니다."""
+    day = today
+    while notice_by(day) < today or holiday_name(day) is not None:
+        day += timedelta(days=1)
+    return day
+
+
 def plan_national_disposal(
     disposal_type: DisposalType,
     free_ground: Annotated[Optional[int], Field(ge=1, le=4)] = None,
@@ -479,19 +487,26 @@ def plan_national_disposal(
     if preparation_years and preparation_years < proc["preparation_extension_min_years"]:
         warnings.append(f"준비기간이 {proc['preparation_extension_min_years']}년 미만이면 연장 사유가 아닙니다.")
 
+    def safe_notice_date(bid_day: date) -> date:
+        """입찰일을 빼고 거꾸로 세어 만 30일을 확보하고, 휴일이면 앞선 업무일로 당긴 공고일."""
+        day = bid_day - timedelta(days=proc["bid_notice_days"] + 1)
+        while holiday_name(day) is not None:
+            day -= timedelta(days=1)
+        return day
+
+    today = today_kst()
     bid: Optional[Dict[str, Any]] = None
     if competitive and bid_date:
         days = proc["bid_notice_days"]
         literal = bid_date - timedelta(days=days)
         # 민법 제157조식 역산(입찰일 불산입)이면 공고일과 입찰일 사이에 만 30일이 있어야 하므로 하루 더 앞선다.
         # 거꾸로 세는 기간은 공휴일이라고 뒤로 미룰 수 없으므로, 공휴일이면 그 전 업무일로 앞당긴다.
-        safe = bid_date - timedelta(days=days + 1)
-        while holiday_name(safe) is not None:
-            safe -= timedelta(days=1)
+        safe = safe_notice_date(bid_date)
         bid = {
             "bid_date": bid_date.isoformat(),
             "notice_deadline": literal.isoformat(),
             "recommended_notice_by": safe.isoformat(),
+            **({"earliest_feasible_bid_date": feasible.isoformat()} if (feasible := _earliest_bid_date(today, safe_notice_date) if safe < today else None) else {}),
             "note": f"시행규칙 제7조 '입찰일 {days}일 전까지' — notice_deadline은 입찰일에서 {days}일을 뺀 날, "
                     "recommended_notice_by는 입찰일을 빼고 거꾸로 세어 만 30일을 확보하고 공휴일·토요일을 피한 날입니다. 늦어도 recommended_notice_by까지 공고하면 어느 해석으로도 안전합니다.",
         }
@@ -508,7 +523,14 @@ def plan_national_disposal(
     elif disposal_type != "sale":
         conclusion += f" 계약기간은 {proc['max_contract_years']}년 이내가 원칙입니다."
     if bid:
-        conclusion += f" 입찰 공고는 {day_text(date.fromisoformat(bid['recommended_notice_by']))}까지 하면 안전합니다."
+        notice_by = date.fromisoformat(bid["recommended_notice_by"])
+        if "earliest_feasible_bid_date" in bid:
+            conclusion += (
+                f" 아직 공고하지 않았다면 입찰일을 늦춰야 합니다: {bid_date.isoformat()} 입찰의 안전한 공고일({day_text(notice_by)})이 지났고, "
+                f"오늘 공고하면 입찰은 {day_text(date.fromisoformat(bid['earliest_feasible_bid_date']))}부터 가능합니다."
+            )
+        else:
+            conclusion += f" 입찰 공고는 {day_text(notice_by)}까지 하면 안전합니다."
     assumptions = [
         "수의계약 예외 사유가 없다고 보았습니다. 해당 사유가 있으면 수의계약으로 할 수 있습니다." if competitive else None,
         "무상 처분 사유가 없다고 보았습니다." if free_ground is None else None,

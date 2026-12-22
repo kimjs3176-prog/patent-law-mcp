@@ -426,6 +426,14 @@ def calculate_annuity_schedule(
             conclusion += " " + open_late
     else:
         conclusion = status + ("" if status.endswith(".") else ".")
+        if status.startswith("구법상 정당한 사유"):
+            first = schedule[0]
+            limit = adjust_for_holidays(period_end(date.fromisoformat(first["restoration_base_date"]), months=12), extra)["date"]
+            conclusion = (
+                f"{first['year']}년차분을 추가납부기간({first['late_payment_until']})과 회복 신청기간({first['restoration_until']})까지 내지 않아 "
+                f"소멸했을 가능성이 큽니다. 못 낸 데 정당한 사유가 있으면 그 사유가 없어진 날부터 2개월 안에 내면 회복할 수 있으며, 늦어도 {day_text(limit)}까지입니다 "
+                f"({a['restoration_article']} 구법 제1항). 등록원부부터 확인하십시오."
+            )
         if schedule and status.startswith("정상"):
             nxt_due = date.fromisoformat(schedule[0]["due_date_if_holiday_shifted"])
             conclusion = f"정상입니다. 다음 납부는 {schedule[0]['year']}년차분, {day_text(nxt_due)}까지입니다 ({days_left_text(nxt_due, today)})."
