@@ -8,6 +8,7 @@
 """
 
 import calendar
+import re
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -20,11 +21,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from patent_law_mcp.answer import day_text, days_left_text, lead
 
 from patent_law_mcp.config import today_kst
+from patent_law_mcp.policies.policy_manager import policy_manager
 
 RULES_FILE = Path(__file__).parent.parent / "policies" / "patent_deadlines.yaml"
 
 Preset = Literal["convention_priority", "domestic_priority", "pct_national_phase", "examination_request", "grace_period"]
 RightType = Literal["patent", "utility_model"]
+Ownership = Literal["state", "joint_with_state", "other"]
+FeeCategory = Literal["none", "sme", "individual_inventor", "public_research", "local_government", "mid_size"]
 
 
 def _rules() -> Dict[str, Any]:
@@ -197,6 +201,30 @@ def _restoration_forecast(
     }
 
 
+def _annuity_fee(fees: Dict[str, Any], right_type: str, year: int, due: date, claims_count: int, category: str) -> Dict[str, Any]:
+    """별표 1·2의 그 연차 1년분 금액. 근거를 확정할 수 없으면 금액 대신 이유를 돌려준다."""
+    if right_type == "patent" and due < date.fromisoformat(fees["patent_effective_date"]):
+        return {"fee_krw": None, "fee_note": f"{fees['patent_effective_date']} 전에 납부했어야 할 특허료는 종전 금액이 적용되어 계산하지 않았습니다."}
+    band = next((b for b in fees[right_type] if b[0] <= year <= b[1]), None)
+    if band is None:
+        return {"fee_krw": None, "fee_note": f"{year}년차는 별표 금액표에 없습니다."}
+    full = band[2] + band[3] * claims_count
+    rule = fees["discounts"].get(category)
+    percent = rule["percent"] if rule and year <= rule.get("last_year", year) else 0
+    return {
+        "fee_krw": full * (100 - percent) // 100,
+        "fee_formula": f"{band[2]:,}원 + 청구항 {claims_count}개 × {band[3]:,}원" + (f" = {full:,}원, {percent}% 감경" if percent else ""),
+    }
+
+
+def _late_fee(fees: Dict[str, Any], fee: int, due: date, today: date) -> Dict[str, Any]:
+    """추가납부기간 중 오늘 낼 금액 (경과 개월별 3~18% 가산)."""
+    rates = fees["late_rate_percent_by_month"]
+    month = next((i for i in range(1, len(rates)) if today <= period_end(due, months=i)), len(rates))
+    rate = rates[month - 1]
+    return {"late_surcharge_percent": rate, "payable_now_krw": fee * (100 + rate) // 100}
+
+
 def calculate_annuity_schedule(
     registration_date: date,
     application_date: date,
@@ -209,6 +237,9 @@ def calculate_annuity_schedule(
     supplementation_expiry: Optional[date] = None,
     supplementation_required: bool = False,
     extra_holidays: Optional[List[date]] = None,
+    claims_count: Annotated[Optional[int], Field(ge=1, le=1000)] = None,
+    ownership: Optional[Ownership] = None,
+    fee_category: FeeCategory = "none",
 ) -> Dict[str, Any]:
     """설정등록일 기준 연차료(4년차 이후) 납부기한, 추가납부기간, 회복 신청 가능기간과 현재 상태를 계산합니다.
 
@@ -225,6 +256,10 @@ def calculate_annuity_schedule(
         supplementation_expiry: 첫 미납 연차에 대해 통지서 등으로 확인한 실제 보전기간 만료일
         supplementation_required: 보전명령이 있거나 배제할 수 없는데 만료일을 모르면 true (회복 기한 판단 보류)
         extra_holidays: 계산 기한에만 적용할 추가 지정 휴일 (공식 만료일 입력은 그대로 사용)
+        claims_count: 청구항 수 — 주면 연차별 특허료와 추가납부 가산액을 계산
+        ownership: 현재 권리자. "state"(국가 단독 소유 — 특허료 면제), "joint_with_state"(국가와 민간·기관 공유), "other"(국가 아님). 모르면 비움
+        fee_category: 감경 대상 (금액 계산용). "sme"(중소기업 50%), "individual_inventor"(발명자 본인 50%), "public_research"(공공연구기관·전담조직 50%),
+            "local_government"(지방자치단체 50%), "mid_size"(중견기업, 9년차까지 30%)
     """
     if registration_date < application_date:
         raise ValueError("설정등록일이 출원일보다 빠를 수 없습니다.")
@@ -233,6 +268,25 @@ def calculate_annuity_schedule(
     expiry = _term_end(application_date, right_type, extension_days)
     extra = frozenset(extra_holidays or [])
     reform = a["amended_restoration"]
+    fees = a["fees"]
+
+    if ownership == "state":
+        exemption = f"국가에 속하는 특허권은 특허료가 면제됩니다 ({a['state_exemption_article']}{', 실용신안법 제20조' if right_type == 'utility_model' else ''})."
+        expired = today > expiry
+        return lead({
+            "ownership": "국가 단독 소유",
+            "registration_date": registration_date.isoformat(),
+            "expiry_date": expiry.isoformat(),
+            "paid_through_year": paid_through_year,
+            "status_as_of": today.isoformat(),
+            "status": f"존속기간 만료 — 계산상 만료일 {expiry.isoformat()}. 실제 권리 이력은 등록원부로 확인하십시오." if expired
+            else "특허료 면제 — 국가 단독 소유",
+            "schedule": [],
+            "basis": a["state_exemption_article"],
+            "note": "국가 외의 자와 공유하거나 매각·이전한 권리에는 이 면제를 그대로 적용할 수 없습니다. 등록원부의 현재 권리자를 확인하고, "
+                    "이전했다면 이전 후 납부기한이 오는 연차부터 ownership='other'로 다시 계산하십시오.",
+        }, f"존속기간이 {day_text(expiry)}에 만료됐습니다." if expired
+        else f"{exemption} 연차료 납부기한 관리 대상이 아니며 미납으로 소멸하지 않습니다. 존속기간 만료일은 {day_text(expiry)}입니다.")
 
     history_unknown = False
     open_late: Optional[str] = None
@@ -277,6 +331,7 @@ def calculate_annuity_schedule(
             **_restoration_forecast(
                 a, late_end, supplementation_end, first and supplementation_required and supplementation_end is None, extra
             ),
+            **(_annuity_fee(fees, right_type, year, due_adjusted, claims_count, fee_category) if claims_count else {}),
         })
         year += 1
 
@@ -335,6 +390,15 @@ def calculate_annuity_schedule(
             + (f"다음 납부는 {schedule[0]['year']}년차분, 기한 {schedule[0]['due_date_if_holiday_shifted']}" if schedule else "더 낼 연차료 없음")
         )
 
+    if schedule and schedule[0].get("fee_krw") is not None:
+        nxt = schedule[0]
+        if status.startswith("추가납부기간 —"):
+            nxt.update(_late_fee(fees, nxt["fee_krw"], date.fromisoformat(nxt["due_date"]), today))
+        elif status.startswith("추가납부기간 경과") and nxt["restoration_regime"] == "legacy":
+            # 규칙 제8조 제10항은 별표 금액의 2배라고만 정하므로 감경 전 금액을 기준으로 한다
+            full = _annuity_fee(fees, right_type, nxt["year"], date.fromisoformat(nxt["due_date_if_holiday_shifted"]), claims_count, "none")["fee_krw"]
+            nxt["restoration_fee_krw"] = full * fees["restoration_multiplier"]
+
     regimes = {row["restoration_regime"] for row in schedule}
     restoration_rules = [
         f"법률 제21955호 부칙 제2조: {reform['effective_date']}부터 적용 여부는 추가납부·보전기간의 실제 만료일로 판단합니다 (신청일 기준 아님)."
@@ -364,6 +428,30 @@ def calculate_annuity_schedule(
         if schedule and status.startswith("정상"):
             nxt_due = date.fromisoformat(schedule[0]["due_date_if_holiday_shifted"])
             conclusion = f"정상입니다. 다음 납부는 {schedule[0]['year']}년차분, {day_text(nxt_due)}까지입니다 ({days_left_text(nxt_due, today)})."
+        if schedule:
+            nxt = schedule[0]
+            if "payable_now_krw" in nxt:
+                conclusion += f" 오늘 내면 {nxt['payable_now_krw']:,}원입니다 (가산 {nxt['late_surcharge_percent']}%)."
+            elif "restoration_fee_krw" in nxt:
+                conclusion += f" 회복 신청 금액은 {nxt['restoration_fee_krw']:,}원입니다."
+            elif status.startswith("정상") and nxt.get("fee_krw") is not None:
+                conclusion += f" 금액은 {nxt['fee_krw']:,}원입니다."
+    exemption_hint = None
+    if ownership is None and policy_manager.is_national and today <= expiry:
+        exemption_hint = (
+            f"국가 단독 소유인지 확인하지 못해 특허료를 내야 하는 권리로 보고 계산했습니다. 국가에 속하는 특허권이면 특허료가 면제되어 "
+            f"미납 소멸도 없습니다 ({a['state_exemption_article']}). ownership='state'로 다시 확인하십시오."
+        )
+    fee_info = None
+    if claims_count:
+        fee_info = {
+            "basis": f"{fees['article']}, 가산 {fees['late_article']}, 감경 {fees['discount_article']}",
+            "verified_on": fees["verified_on"],
+            "claims_count": claims_count,
+            "lump_sum_rule": "납부기간이 지나지 않은 3년분 이상을 한꺼번에 내면 총액의 10%를 뺍니다 (같은 규칙 제8조 제11항). 표의 금액에는 반영하지 않았습니다.",
+            **({"joint_note": "국가와 공유하는 권리입니다. 공유자도 감면 대상이면 평균감면율이 적용될 수 있으나(같은 규칙 제7조 제5항) 반영하지 않았으니 지식재산처에 확인하십시오."}
+               if ownership == "joint_with_state" else {}),
+        }
     return lead({
         **({"decision": "판단보류", "missing_fields": ["paid_through_year"]} if unverified else {}),
         "registration_date": registration_date.isoformat(),
@@ -372,12 +460,13 @@ def calculate_annuity_schedule(
         "status_as_of": today.isoformat(),
         "status": status,
         "schedule": schedule,
+        **({"fees": fee_info} if fee_info else {}),
         "basis": f"{a['due_article']} (4년차부터 연차료), {a['late_article']} (6개월 추가납부), {a['restoration_article']}",
         "restoration_rules": restoration_rules,
         "restoration_source_url": reform["official_source"],
         "unverified_items": [n for n in _rules()["verification_notes"] if "연차료" in n],
         "note": "입력하지 않은 추가납부기간은 계산값이고 보전명령이 없다고 가정합니다. 실제 만료일·납부 이력·소멸 여부와 적용 금액은 통지서·등록원부 및 최신 총리령으로 확인하십시오.",
-    }, conclusion, [f"{paid_through_year}년차분까지 모두 냈다고 보고 다음 기한을 계산했습니다." if unverified else None])
+    }, conclusion, [f"{paid_through_year}년차분까지 모두 냈다고 보고 다음 기한을 계산했습니다." if unverified else None, exemption_hint])
 
 
 class PortfolioPatent(BaseModel):
@@ -391,6 +480,9 @@ class PortfolioPatent(BaseModel):
     additional_payment_expiry: Optional[date] = Field(None, description="첫 미납 연차의 확인된 추가납부기간 만료일")
     supplementation_expiry: Optional[date] = Field(None, description="첫 미납 연차의 확인된 보전기간 만료일")
     supplementation_required: bool = Field(False, description="보전기간이 적용될 수 있는데 만료일을 모르면 true")
+    claims_count: Optional[int] = Field(None, ge=1, le=1000, description="청구항 수 (주면 다음 연차료 금액 계산)")
+    ownership: Optional[Ownership] = Field(None, description="state(국가 단독 소유 — 특허료 면제) / joint_with_state(국가와 공유) / other(국가 아님). 모르면 비움")
+    fee_category: FeeCategory = Field("none", description="감경 대상 (sme, individual_inventor, public_research, local_government, mid_size)")
 
 
 def check_portfolio_annuities(
@@ -407,20 +499,25 @@ def check_portfolio_annuities(
     """
     today = as_of or today_kst()
     rows: List[Dict[str, Any]] = []
+    owner_unknown = False
     for p in patents:
         p = p if isinstance(p, PortfolioPatent) else PortfolioPatent.model_validate(p)
+        owner_unknown = owner_unknown or p.ownership is None
         try:
             r = calculate_annuity_schedule(
                 p.registration_date, p.application_date, p.paid_through_year, p.right_type, p.extension_days, as_of=today, upcoming=1,
                 additional_payment_expiry=p.additional_payment_expiry,
                 supplementation_expiry=p.supplementation_expiry,
                 supplementation_required=p.supplementation_required,
+                claims_count=p.claims_count, ownership=p.ownership, fee_category=p.fee_category,
             )
         except ValueError as e:  # 한 건의 입력 오류로 전체 결과를 잃지 않게 그 건만 오류로 표시
             rows.append({"patent_id": p.patent_id, "category": "입력 오류", "error": str(e), "due_date": None})
             continue
         nxt = r["schedule"][0] if r["schedule"] else None
-        if nxt is None:
+        if p.ownership == "state" and r["status"].startswith("특허료 면제"):
+            category = "특허료 면제"
+        elif nxt is None:
             category = "존속기간 만료" if date.fromisoformat(r["expiry_date"]) < today else "납부 이력 확인" if r.get("missing_fields") else "납부 완료"
         elif r.get("missing_fields"):
             category = "납부 이력 확인"
@@ -448,30 +545,41 @@ def check_portfolio_annuities(
             "supplementation_until": nxt["supplementation_until"] if nxt else None,
             "late_payment_until": nxt["late_payment_until"] if nxt else None,
             "expiry_date": r["expiry_date"],
+            **({"fee_krw": nxt.get("fee_krw")} if nxt and p.claims_count else {}),
+            **({"payable_now_krw": nxt["payable_now_krw"]} if nxt and "payable_now_krw" in nxt else {}),
             "status": r["status"],
         })
     order = {
         "입력 오류": 0, "소멸 추정": 0, "회복 기한 검토": 1, "회복 신청 가능": 1, "회복 신청 검토": 1,
-        "추가납부기간": 2, "보전기간": 2, "납부 이력 확인": 3, "임박": 3, "정상": 4, "납부 완료": 5, "존속기간 만료": 6,
+        "추가납부기간": 2, "보전기간": 2, "납부 이력 확인": 3, "임박": 3, "정상": 4, "납부 완료": 5, "특허료 면제": 5, "존속기간 만료": 6,
     }
     rows.sort(key=lambda x: (order[x["category"]], x["due_date"] or "9999"))
     counts: Dict[str, int] = {}
     for row in rows:
         counts[row["category"]] = counts.get(row["category"], 0) + 1
-    urgent = [row for row in rows if row["category"] not in ("정상", "납부 완료", "존속기간 만료")]
+    quiet = ("정상", "납부 완료", "특허료 면제", "존속기간 만료")
+    urgent = [row for row in rows if row["category"] not in quiet]
     conclusion = f"전체 {len(rows)}건 중 확인이 필요한 건은 {len(urgent)}건입니다" + (
-        f" ({', '.join(f'{k} {v}건' for k, v in counts.items() if k not in ('정상', '납부 완료', '존속기간 만료'))})." if urgent else "."
+        f" ({', '.join(f'{k} {v}건' for k, v in counts.items() if k not in quiet)})." if urgent else "."
     )
     if urgent:
         shown = ", ".join(f"{row['patent_id']}({row['category']}{', ' + row['due_date'] if row['category'] == '임박' else ''})" for row in urgent[:5])
         conclusion += f" 먼저 볼 건: {shown}" + (f" 외 {len(urgent) - 5}건." if len(urgent) > 5 else ".")
+    fee_rows = [row for row in rows if row["category"] in ("임박", "추가납부기간") and row.get("fee_krw") is not None]
+    if fee_rows:
+        total = sum(row.get("payable_now_krw", row["fee_krw"]) for row in fee_rows)
+        conclusion += f" 임박·추가납부 {len(fee_rows)}건의 납부액은 오늘 기준 {total:,}원입니다."
     return lead({
         "as_of": today.isoformat(),
         "alert_days": alert_days,
         "summary": counts,
         "patents": rows,
-        "note": "납부 이력은 입력값 기준입니다. 실제 납부·소멸 여부는 등록원부로 확인하고, 국유특허 연차료 납부 주체는 소관 기관 기준을 따르십시오.",
-    }, conclusion)
+        "note": "납부 이력은 입력값 기준입니다. 실제 납부·소멸 여부는 등록원부로 확인하십시오.",
+    }, conclusion, [
+        "권리자(ownership)를 입력하지 않은 건은 특허료를 내야 하는 권리로 보았습니다. 국가 단독 소유면 특허료가 면제되어 미납 소멸이 없습니다 "
+        f"({_rules()['annuity']['state_exemption_article']})."
+        if policy_manager.is_national and owner_unknown else None,
+    ])
 
 
 def check_patent_rights_status(
@@ -485,6 +593,8 @@ def check_patent_rights_status(
     supplementation_required: bool = False,
     extension_days: Annotated[int, Field(ge=0, le=3650)] = 0,
     refresh: bool = False,
+    ownership: Optional[Ownership] = None,
+    fee_category: FeeCategory = "none",
 ) -> Dict[str, Any]:
     """특허번호로 서지·상태를 조회(번호 검증)한 뒤 존속기간 만료일과, 설정등록일·납부 연차를 주면 연차료 상태까지 정리합니다.
 
@@ -499,6 +609,8 @@ def check_patent_rights_status(
         supplementation_required: 보전기간이 적용될 수 있는데 만료일을 모르면 true
         extension_days: 존속기간 연장(허가 등에 따른 연장·등록지연 연장) 일수 — 등록원부로 확인한 값
         refresh: True면 캐시를 무시하고 권리 상태를 다시 조회
+        ownership: 등록원부로 확인한 현재 권리자 — "state"(국가 단독, 특허료 면제), "joint_with_state"(국가와 공유), "other"
+        fee_category: 특허료 감경 대상 (금액 계산용)
     """
     from patent_law_mcp.tools.kipris_connector import fetch_patent_smart
 
@@ -542,11 +654,12 @@ def check_patent_rights_status(
         result["warnings"] = [conflict]
         result["decision"] = "판단보류"
         result["annuity"] = {"error": conflict}
-    elif app_date and reg_date and paid_through_year is not None:
+    elif app_date and reg_date and (paid_through_year is not None or ownership == "state"):
         result["annuity"] = calculate_annuity_schedule(
             reg_date, app_date, paid_through_year, extension_days=extension_days, as_of=as_of,
             additional_payment_expiry=additional_payment_expiry, supplementation_expiry=supplementation_expiry,
             supplementation_required=supplementation_required,
+            claims_count=sum(1 for c in patent.get("claims") or [] if not re.fullmatch(r"\W*(?:\d+\W*)?삭제\W*", c)) or None, ownership=ownership, fee_category=fee_category,
         )
     elif paid_through_year is not None and not app_date:
         result["annuity"] = {"error": "출원일 미확인으로 연차료 계산을 보류합니다."}

@@ -4,7 +4,9 @@
 - review_licensing_contract: 계약서 초안의 필수 조항 1차 점검 (부정·면제 문구 인식)
 """
 
+import calendar
 import re
+from datetime import date, timedelta
 from typing import Annotated, Any, Dict, List, Literal, Optional, Sequence
 
 from pydantic import Field
@@ -211,6 +213,55 @@ _CANNOT = r"수\s*(?:는|도)?\s*없"
 _NOT = r"(?:는|도)?\s*(?:아니|않|못)"
 
 
+# "금 삼백만원", "일금 일천오백만 원정" — 한글 숫자 금액
+_KO_DIGIT = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
+_KO_AMOUNT_RE = re.compile(r"(?<![가-힣\d])(?<!\d\s)(?:일?금\s*)?([일이삼사오육칠팔구십백천만억]{1,30})\s*원")
+# "₩3,000,000", "금3,000,000" 뒤에 '원'이 없는 표기
+_WON_SIGN_RE = re.compile(r"[₩￦\\]\s*(\d[\d,]{0,20})(?![\d,]*\s*(?:원|억|천|백|십|만))")
+_KO_DAYS_RE = re.compile(r"(?<![가-힣])([이삼사오육칠팔구]?십[일이삼사오육칠팔구]?)\s*일\s*(?:이내|안에|까지)")
+_DATE = r"(\d{4})\s*(?:년|[.\-/])\s*(\d{1,2})\s*(?:월|[.\-/])\s*(\d{1,2})\s*(?:일|\.)?"
+_DATE_RANGE_RE = re.compile(_DATE + r"\s*(?:\([월화수목금토일]\)\s*)?(?:부터|에서|[~∼～〜\-–])\s*" + _DATE)
+
+
+def _ko_number(text: str) -> Optional[int]:
+    """'삼백만' → 3000000. 숫자로 읽을 수 없으면 None."""
+    total = section = digit = 0
+    for ch in text:
+        if ch in _KO_DIGIT:
+            if digit:
+                return None
+            digit = _KO_DIGIT[ch]
+        elif ch in "십백천":
+            section += (digit or 1) * {"십": 10, "백": 100, "천": 1000}[ch]
+            digit = 0
+        else:
+            total += (section + digit or 1) * (10_000 if ch == "만" else 100_000_000)
+            section = digit = 0
+    return total + section + digit or None
+
+
+def _period_months(sentence: str) -> List[int]:
+    """'2027년 1월 1일부터 2029년 12월 31일까지'를 개월 수로 바꿉니다 (하루라도 남으면 한 달로 올림)."""
+    out = []
+    for m in _DATE_RANGE_RE.finditer(sentence):
+        try:
+            start, end = date(*map(int, m.groups()[:3])), date(*map(int, m.groups()[3:]))
+        except ValueError:
+            continue
+        if end <= start:
+            continue
+        nxt = end + timedelta(days=1)  # 만료일을 포함한 기간의 끝
+        months = (nxt.year - start.year) * 12 + nxt.month - start.month
+        # 시작일과 같은 날까지(1.1.~3년 뒤 1.1.)는 첫날 불산입으로 만 3년이므로 하루를 넘친 것으로 보지 않는다
+        anchor = min(start.day, calendar.monthrange(end.year, end.month)[1])
+        if end.day == anchor:
+            months = (end.year - start.year) * 12 + end.month - start.month
+        elif nxt.day > start.day:
+            months += 1
+        out.append(months)
+    return out
+
+
 def _sentences(text: str) -> List[str]:
     # "2027. 1. 1." 같은 날짜의 마침표에서는 나누지 않는다
     parts = re.split(r"(?<=[.。])(?!(?<=\d\.)\s*\d)\s+|\n+|(?=[①②③④⑤⑥⑦⑧⑨⑩])", text)
@@ -229,6 +280,9 @@ def _durations_months(sentence: str, suffix: str = "") -> List[int]:
     for m in re.finditer(pat, sentence):
         y, ym, mo = m.groups()
         out.append(int(y) * 12 + int(ym or 0) if y else int(mo))
+    for m in re.finditer(r"(?<![가-힣])([일이삼사오육칠팔구십]{1,3})\s*년(?:간)?(?![가-힣]*도)" + suffix, sentence):
+        if n := _ko_number(m.group(1)):
+            out.append(n * 12)
     return out
 
 
@@ -259,12 +313,17 @@ def _parse_krw(expr: str) -> Optional[int]:
 
 
 def _amounts(sentence: str) -> List[int]:
-    return [a for m in _AMOUNT_RE.finditer(sentence) if (a := _parse_krw(m.group(1)))]
+    """금액을 문장에 나온 순서대로 돌려줍니다 (숫자·한글 숫자·₩ 표기)."""
+    found = [(m.start(), _parse_krw(m.group(1))) for m in _AMOUNT_RE.finditer(sentence)]
+    found += [(m.start(), _ko_number(m.group(1))) for m in _KO_AMOUNT_RE.finditer(sentence)]
+    found += [(m.start(), _parse_krw(m.group(1))) for m in _WON_SIGN_RE.finditer(sentence)]
+    return [a for _, a in sorted(found, key=lambda x: x[0]) if a]
 
 
 def _durations_days(sentence: str) -> List[int]:
     """'30일 이내'처럼 기간으로 쓴 일수만 돌려줍니다 ('3월 31일까지' 같은 날짜는 제외)."""
-    return [int(m.group(1)) for m in _DAYS_RE.finditer(sentence) if not re.search(r"월\s*$", sentence[: m.start()])]
+    days = [int(m.group(1)) for m in _DAYS_RE.finditer(sentence) if not re.search(r"월\s*$", sentence[: m.start()])]
+    return days + [n for m in _KO_DAYS_RE.finditer(sentence) if (n := _ko_number(m.group(1)))]
 
 
 def review_licensing_contract(
@@ -388,7 +447,7 @@ def review_licensing_contract(
         max_years = pm.section("disposal_procedure")["max_contract_years"]
         name = f"계약기간 {max_years}년 이내 ({art['contract_term']})"
         # "2026년 1월 1일" 같은 날짜의 연도는 기간이 아니다. "3년 6개월", "36개월"은 개월로 합산
-        months = [m for s in has_term for m in _durations_months(s)]
+        months = [m for s in has_term for m in [*_durations_months(s), *_period_months(s)]]
         if not months:
             checklist.append(_item(name, "REVIEW", "계약기간을 연·개월 단위 숫자로 찾지 못했습니다.", has_term[0] if has_term else None))
         elif max(months) > max_years * 12:

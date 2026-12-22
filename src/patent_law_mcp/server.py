@@ -195,7 +195,8 @@ register(
 register(
     calculate_annuity_schedule,
     "calculate_annuity_schedule",
-    "설정등록일 기준 연차료 납부기한·추가납부기간·회복 신청 가능기간과 현재 상태 계산 (금액은 계산하지 않음)",
+    "설정등록일 기준 연차료 납부기한·추가납부기간·회복 신청 가능기간과 현재 상태 계산. "
+    "청구항 수를 주면 연차료·추가납부 가산액(징수규칙 별표 1·2)도 계산하고, 국가 단독 소유(ownership=state)는 특허료 면제(특허법 제83조)로 처리",
 )
 register(
     check_portfolio_annuities,

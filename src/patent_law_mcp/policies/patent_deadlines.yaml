@@ -58,3 +58,30 @@ annuity:
     effective_date: "2027-03-16"   # 법률 제21955호 부칙 제1조·제2조
     months: 12                    # 개정 제81조의3 제1항: 늦은 적용 만료일부터 1년
     official_source: "https://law.go.kr/LSW/lsRvsDocListP.do?chrClsCd=010202&lsId=001455&lsRvsGubun=all"
+  # 국가에 속하는 특허권의 특허료는 면제 (특허법 제83조 제1항 제1호, 실용신안은 실용신안법 제20조로 준용) — 원문 대조 2026-12-22
+  state_exemption_article: "특허법 제83조 제1항 제1호"
+  # 특허료 금액 — 특허료 등의 징수규칙 [총리령 제2098호, 2026.02.27. 시행] 원문 대조 2026-12-22
+  fees:
+    article: "특허료 등의 징수규칙 제2조 제2항·제3조 제2항 (별표 1·별표 2)"
+    verified_on: "2026-12-22"
+    patent:                      # 별표 1 <개정 2023.8.1.>: [시작 연차, 끝 연차, 기본료(원/년), 청구항 1항마다 가산(원/년)]
+      - [4, 6, 36000, 20000]
+      - [7, 9, 90000, 34000]
+      - [10, 12, 216000, 49000]
+      - [13, 25, 324000, 49000]
+    patent_effective_date: "2023-08-01"   # 같은 규칙 부칙(2023.8.1.) 제6조 제3항: 그 전에 납부했어야 할 특허료는 종전 금액
+    utility_model:               # 별표 2 <개정 2008.12.31.>
+      - [4, 6, 25000, 9000]
+      - [7, 9, 60000, 14000]
+      - [10, 12, 160000, 20000]
+      - [13, 15, 240000, 20000]
+    late_article: "특허료 등의 징수규칙 제8조 제8항"
+    late_rate_percent_by_month: [3, 6, 9, 12, 15, 18]   # 납부기간이 지난 날부터 1~6개월이 지나기 전
+    restoration_multiplier: 2    # 제8조 제10항 (구법 제81조의3 제3항 회복)
+    discount_article: "특허료 등의 징수규칙 제7조 (별표 5)"
+    discounts:                   # 별표 5: 4년분부터의 감경률(%), last_year가 있으면 그 연차까지만
+      sme: {percent: 50}
+      individual_inventor: {percent: 50}
+      public_research: {percent: 50}
+      local_government: {percent: 50}
+      mid_size: {percent: 30, last_year: 9}
