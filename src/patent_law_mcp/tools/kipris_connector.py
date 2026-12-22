@@ -52,6 +52,8 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
     13자리 공개번호(10-YYYY-NNNNNNN)는 출원번호와 형식이 같으므로 number_type="publication"으로 지정해야 합니다.
     """
     text = unicodedata.normalize("NFKC", identifier).strip().upper()  # 전각 숫자도 읽는다
+    if re.search(r"PCT\s*/", text):
+        raise ValueError(f"'{identifier}'은(는) 국제출원번호라 조회할 수 없습니다. 국제공개번호(예: WO 2020/123456)나 국내 출원·등록번호를 입력하십시오.")
     if number_type == "auto":
         # "공개번호 10-2011-0091428"처럼 종류를 함께 적으면 그 종류로 본다 — 출원번호와 형식이 같아 숫자만으로는 다른 특허를 찾게 된다
         labels = {kind for word, kind in (("출원", "application"), ("등록", "registration"), ("공개", "publication")) if word in re.sub(r"출원\s*공개", "공개", text)}

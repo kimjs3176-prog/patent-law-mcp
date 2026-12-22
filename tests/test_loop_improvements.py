@@ -959,3 +959,22 @@ def test_ingredient_names_with_generic_nouns(claim, spec, result):
     from patent_law_mcp.tools.numeric_limits import compare_limits
 
     assert [r["result"] for r in compare_limits(claim, spec)] == [result]
+
+
+def test_pct_application_number_message():
+    from patent_law_mcp.tools.kipris_connector import parse_kr_patent_number
+
+    with pytest.raises(ValueError, match="국제공개번호"):
+        parse_kr_patent_number("PCT/KR2010/001234")
+
+
+@pytest.mark.parametrize("claim,elements", [
+    ("물 100 중량부에 대하여, 설탕 10~20 중량부, 소금 1~2 중량부를 포함하는 소스 조성물.", ["물 100 중량부", "설탕 10~20 중량부", "소금 1~2 중량부"]),
+    ("쌀가루 100중량부에 대하여 밀가루 5 내지 10중량부, 이스트 1 내지 2중량부 및 물 40중량부를 포함하는 떡.",
+     ["쌀가루 100중량부", "밀가루 5 내지 10중량부", "이스트 1 내지 2중량부", "물 40중량부"]),
+    ("쌀 100 중량부에 대하여 물 50 중량부를 포함하는 죽.", ["쌀 100 중량부", "물 50 중량부"]),
+])
+def test_parts_by_weight_base_is_its_own_element(claim, elements):
+    from patent_law_mcp.tools.claim_utils import split_claim_elements
+
+    assert split_claim_elements(claim)[0] == elements

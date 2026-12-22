@@ -79,6 +79,11 @@ def _split_inline_list(body: str) -> List[str]:
     """세미콜론 없이 "A, B 및 C" / "A와, B와, C"로 나열한 구성요소를 나눕니다. 나열이 아니면 그대로 둡니다."""
     if re.search(r"(?:군|그룹)(?:으로부터|에서|중)|중에서\s*선택|선택(?:된|되는)|또는", body):
         return [body]  # 선택지(마쿠쉬) 나열은 하나만 있으면 되므로 각각을 필수 구성요소로 나누지 않는다
+    if base := re.match(r"([^,;]{1,40}?\s*100\s*(?:중량부|부피부|질량부))(?:에\s*대(?:하여|해|해서)|를?\s*기준으로|당)\s*,?\s*(.+)$", body):
+        # '물 100 중량부에 대하여, 설탕 …중량부, 소금 …중량부': 항목마다 함량이 있으면 둘뿐이어도 나열이다
+        listed = [p.strip() for p in re.split(r"[,，]\s*(?!\d)", base.group(2)) if p.strip()]
+        amounts = all(re.search(r"\d\s*(?:중량부|부피부|질량부)$", p) for p in listed)
+        return [base.group(1).strip(), *(listed if amounts and "및" not in base.group(2) else _split_inline_list(base.group(2)))]
     parts = [p.strip() for p in re.split(r"[,，]\s*(?!\d)", body) if p.strip()]
     if len(parts) < 2 or any(_CLAUSE_END_RE.search(p) for p in parts[:-1]):
         return [body]
