@@ -294,6 +294,19 @@ def _with_list_header(sents: List[str]) -> List[str]:
     return out
 
 
+def _is_heading(sentence: str) -> bool:
+    """'제5조(불실시 해지)'처럼 내용 없이 제목만 있는 줄."""
+    body = re.sub(r"^제\s*\d+\s*조(?:의\s*\d+)?", "", sentence).strip(" ().:：[]【】")
+    return len(body) <= 25 and not re.search(r"\d|(?:다|음|함|됨|것|요구권|의무)$|[:：|]", body)
+
+
+def _pass_or_heading(name: str, comment: str, hits: List[str]) -> Dict[str, Any]:
+    """본문 문장이 있으면 PASS와 그 문장을, 조 제목뿐이면 REVIEW를 돌려줍니다."""
+    if body := next((s for s in hits if not _is_heading(s)), None):
+        return _item(name, "PASS", comment, body)
+    return _item(name, "REVIEW", "조항 제목만 확인되고 해당하는 내용을 찾지 못했습니다.", hits[0])
+
+
 def _clauses(sentence: str) -> List[str]:
     """한 문장을 '…으나', '…하되', '…며', 쉼표에서 나눕니다 (허용 절과 금지 절을 따로 보기 위함)."""
     return [c for c in re.split(r"(?<=으나|지만|으며|하며|하되|되며|이나)\s+|,\s*|;\s*", sentence) if c.strip()]
@@ -457,7 +470,7 @@ def review_licensing_contract(
             f"착수·불실시 기간 {_fmt_months(max(periods))}이 기준 {practice['due_diligence_years']}년보다 깁니다.", hits[0],
         ))
     else:
-        checklist.append(_item(name, "PASS", "불실시 해지 조항이 있습니다.", hits[0]))
+        checklist.append(_pass_or_heading(name, "불실시 해지 조항이 있습니다.", hits))
 
     name = "매출 보고 및 장부 열람권"
     hits = _hits(sents, r"매출|장부|회계|실사|열람|(?:판매|실시|생산|제조|사업화)\s*(?:현황|수량|보고)|실적")
@@ -474,7 +487,7 @@ def review_licensing_contract(
     elif not (duties := [s for s in hits if re.search(r"보고|제출|통보|열람|실사", re.sub(r"(?:세금)?계산서(?:를)?\s*(?:작성하여\s*)?제출", "", s))]):
         checklist.append(_item(name, "REVIEW", "관련 단어는 있으나 보고·열람 의무 문장을 찾지 못했습니다.", hits[0]))
     else:
-        checklist.append(_item(name, "PASS", "매출 보고 또는 장부 열람 조항이 있습니다.", duties[0]))
+        checklist.append(_pass_or_heading(name, "매출 보고 또는 장부 열람 조항이 있습니다.", duties))
 
     name = "재실시권(Sub-license)·양도 제한"
     # "특허를 생산·사용·양도할 수 있다"의 양도는 제품을 넘기는 실시행위(특허법 제2조 제3호)이지 실시권 양도가 아니다

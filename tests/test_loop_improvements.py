@@ -988,3 +988,11 @@ def test_portfolio_warns_about_repeated_patents():
 
     assert "10-1234567" in run("10-1234567", "10-7654321", "10-1234567")["warnings"][0]
     assert "warnings" not in run("10-1234567", "10-7654321")
+
+
+def test_contract_heading_alone_is_not_a_clause():
+    titles = _contract_items("제5조(불실시 해지)\n제6조(매출 보고)\n을은 성실히 협조한다.")
+    assert titles["불실시 해지특약"]["status"] == titles["매출 보고 및 장부 열람권"]["status"] == "REVIEW"
+    full = _contract_items("제5조(불실시 해지)\n2년간 실시하지 않으면 해지할 수 있다.\n제6조(매출 보고)\n을은 매출을 보고한다.")
+    assert full["불실시 해지특약"]["status"] == "PASS" and full["불실시 해지특약"]["evidence"].startswith("2년간")
+    assert full["매출 보고 및 장부 열람권"]["evidence"] == "을은 매출을 보고한다."
