@@ -934,3 +934,28 @@ def test_ph_limits(claim, spec, result):
 
     rows = compare_limits(claim, spec)
     assert [r["result"] for r in rows] == [result] and "㏗" not in str(rows) and "pH" in rows[0]["claim_limit"]
+
+
+@pytest.mark.parametrize("claim,spec,result", [
+    ("직경 5~10mm의 노즐", "노즐 직경 12mm", "범위 밖"),
+    ("직경 5~10mm의 노즐", "노즐의 지름은 0.7cm이다", "범위 안"),
+    ("직경 5~10mm의 노즐", "길이 50mm의 노즐", "제품 수치 미확인"),
+    ("직경 5~10mm의 노즐", "직경 50mm의 배관", "제품 수치 미확인"),
+    ("필름의 두께가 20~50㎛인 포장재", "필름 두께 30㎛", "범위 안"),
+])
+def test_dimension_limits(claim, spec, result):
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    assert [r["result"] for r in compare_limits(claim, spec)] == [result]
+
+
+@pytest.mark.parametrize("claim,spec,result", [
+    ("홍삼 추출물 10~20 중량부", "인삼 추출물 25 중량부", "제품 수치 미확인"),
+    ("홍삼 추출물 10~20 중량부", "홍삼추출물 25 중량부", "범위 밖"),
+    ("10~20 중량%의 홍삼 추출물", "홍삼 추출물 15%", "범위 안"),
+    ("10~20 중량%의 밀가루", "밀가루 15%", "범위 안"),
+])
+def test_ingredient_names_with_generic_nouns(claim, spec, result):
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    assert [r["result"] for r in compare_limits(claim, spec)] == [result]

@@ -46,6 +46,13 @@ _PROCESS_KINDS = ("온도", "시간", "압력", "회전수", "pH")
 _NOT_TARGET = {"에서", "으로", "하에", "약", "대략", "기준", "각각", "동안", "이상", "이하", "초과", "미만", "내지", "및", "또는", "상기", "온도", "시간", "함량", "범위", "정도", "총", "전체", "단계", "공정", "조건"}
 
 
+_DIMENSIONS = "직경|지름|외경|내경|길이|두께|폭|너비|높이|깊이|간격|입도|입경"
+_DIMENSION_SYNONYMS = {"지름": "직경", "너비": "폭", "입경": "입도"}
+
+
+_GENERIC_NOUNS = {"추출물", "추출액", "농축액", "농축물", "분말", "가루", "용액", "수용액", "오일", "발효물", "발효액", "배양액", "건조물", "분쇄물", "혼합물", "액", "껍질", "뿌리", "잎", "줄기", "씨", "종자"}
+
+
 def _float(text: str) -> float:
     return float(text.replace(",", ""))
 
@@ -63,11 +70,27 @@ def _word(text: str) -> str:
 
 def _target(text: str, start: int, end: int) -> str:
     """수치에 붙은 대상: 뒤의 '…%의 밀가루' 또는 바로 앞의 '밀가루 …%'."""
-    after = re.match(rf"\s*(?:이상|이하|초과|미만)?의\s*({_WORD})", text[end:])
+    after = re.match(rf"\s*(?:이상|이하|초과|미만)?의\s*({_WORD})(?:\s+({_WORD}))?", text[end:end + 60])
     if after and (w := _word(after.group(1))):
-        return w
-    before = re.search(rf"({_WORD})\s*(?:약|대략)?\s*$", text[max(0, start - 20):start])
-    return _word(before.group(1)) if before else ""
+        # '10%의 홍삼 추출물'
+        noun = _word(after.group(2) or "")
+        return w + noun if noun in _GENERIC_NOUNS and after.group(1) == w else w
+    before = re.search(rf"(?:({_WORD})\s+)?({_WORD})\s*(?:약|대략)?\s*$", text[max(0, start - 30):start])
+    if not before:
+        return ""
+    w = _word(before.group(2))
+    # '홍삼 추출물'과 '인삼 추출물'은 다른 원료다
+    return _word(before.group(1) or "") + w if w in _GENERIC_NOUNS else w
+
+
+def _dimension(text: str, start: int, end: int) -> Tuple[str, str]:
+    """길이 수치의 (대상, 치수 종류): '직경 5~10mm의 노즐'과 '노즐의 직경은 12mm'는 모두 (노즐, 직경)."""
+    before = re.search(rf"(?:({_WORD})\s+)?({_DIMENSIONS})(?:은|는|이|가|을|를)?\s*(?:약|대략)?\s*$", text[max(0, start - 30):start])
+    if not before:
+        return "", ""
+    after = re.match(rf"\s*(?:이상|이하|초과|미만)?의\s*({_WORD})", text[end:])
+    owner = _word(after.group(1)) if after else _word(before.group(1) or "")
+    return owner, _DIMENSION_SYNONYMS.get(before.group(2), before.group(2))
 
 
 def _processes(text: str, end: int) -> List[str]:
@@ -88,6 +111,8 @@ def _matches(product: Dict[str, Any], limit: Dict[str, Any]) -> bool:
     if limit["processes"] and product["processes"]:
         ours, theirs = set(limit["processes"]), set(product["processes"])
         return bool((ours & theirs) - _GENERIC_PROCESS) or ours == theirs
+    if limit["dimension"] or product["dimension"]:  # 노즐의 직경과 노즐의 길이는 비교하지 않는다
+        return limit["dimension"] == product["dimension"] and bool(limit["target"]) and limit["target"] == product["target"]
     return bool(limit["target"]) and product["target"] == limit["target"]
 
 
@@ -132,7 +157,11 @@ def _subject_of(text: str, m: "re.Match[str]", kind: str) -> Dict[str, Any]:
     target = _target(text, *m.span())
     if re.search(r"(?:하여|하고|한|된|되어|시켜|에서|으로)$", target):
         target = ""
-    return {"target": target, "processes": _processes(text, m.end()) if kind in _PROCESS_KINDS else []}
+    dimension = ""
+    if kind == "길이":
+        owner, dimension = _dimension(text, *m.span())
+        target = owner if dimension else target
+    return {"target": target, "dimension": dimension, "processes": _processes(text, m.end()) if kind in _PROCESS_KINDS else []}
 
 
 @lru_cache(maxsize=8)
@@ -200,7 +229,7 @@ def compare_limits(element: str, spec: str) -> List[Dict[str, Optional[str]]]:
         else:
             result = "일부만 범위 안"
         rows.append({
-            "claim_limit": f"{'·'.join(limit['processes']) or limit['target'].replace('pH', '')} {_shown(limit)}".strip(),
+            "claim_limit": f"{'·'.join(limit['processes']) or ' '.join(x for x in (limit['target'].replace('pH', ''), limit['dimension']) if x)} {_shown(limit)}".strip(),
             "product_value": ", ".join(_shown(p) for p in products) or None,
             "result": result,
         })
