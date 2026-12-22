@@ -7,22 +7,60 @@
 - evaluate_exclusive_renewal: 전용실시계약 갱신 검토
 """
 
+from datetime import date
 from fractions import Fraction
 from decimal import Decimal
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from patent_law_mcp.answer import lead
+from patent_law_mcp.answer import day_text, days_left_text, lead
+from patent_law_mcp.config import today_kst
 
 from patent_law_mcp.policies.policy_manager import PolicyManager, ProfileName, policy_for, policy_manager
 from patent_law_mcp.tools.contract_practice import require_choice
+from patent_law_mcp.tools.deadlines import calculate_patent_deadline, period_end
+
+NATIONAL_NOTICE_MONTHS = 4  # 국가공무원 등 직무발명 규정 제6조 제1항
 
 
 def _cite_paragraph(citation: str, paragraph: str) -> str:
     """'발명진흥법 제13조, 같은 법 시행령 제7조' + '제2항' -> '발명진흥법 제13조 제2항, 같은 법 시행령 제7조'"""
     head, sep, rest = citation.partition(", ")
     return f"{head} {paragraph}{sep}{rest}"
+
+
+def _disclosure_schedule(
+    report_date: Optional[date], publication_date: Optional[date], months: int, notice_basis: str
+) -> Tuple[Dict[str, Any], str]:
+    """신고일·공개일로 계산한 승계 통지 기한과 공지예외 출원 기한. (결과 블록, 결론에 붙일 문장)"""
+    today = today_kst()
+    for label, d in (("신고일", report_date), ("공개일", publication_date)):
+        if d and d > today:
+            raise ValueError(f"{label}({d.isoformat()})이 오늘({today.isoformat()})보다 뒤입니다. 날짜를 확인하십시오.")
+    rows: List[Dict[str, Any]] = []
+    text = ""
+    if publication_date:
+        due = date.fromisoformat(calculate_patent_deadline(publication_date, preset="grace_period")["deadline"])
+        rows.append({
+            "item": "공지예외 주장 출원", "base_date": publication_date.isoformat(), "deadline": due.isoformat(),
+            "days_left": (due - today).days, "basis": "특허법 제30조 제1항·제2항",
+            "note": "출원서에 취지를 적고 증명서류는 출원일부터 30일 이내 제출합니다. 공개가 여러 번이면 가장 이른 공개일이 기준이고, "
+                    "국가마다 공지예외 요건이 달라 외국 출원은 따로 확인해야 합니다.",
+        })
+        text += (
+            f" 공지예외 출원 기한({day_text(due)})이 이미 지났습니다. 이 공개로 신규성을 잃었는지 확인하십시오." if due < today
+            else f" 이미 공개했으므로 {day_text(due)}까지 공지예외 주장과 함께 출원해야 합니다({days_left_text(due, today)})."
+        )
+    if report_date:
+        due = period_end(report_date, months=months)
+        rows.append({
+            "item": "승계 여부 통지", "base_date": report_date.isoformat(), "deadline": due.isoformat(),
+            "days_left": (due - today).days, "basis": notice_basis,
+            "note": "휴일이어도 뒤로 미루지 않은 날짜입니다. 통지서가 이날까지 발명자에게 닿도록 보내십시오.",
+        })
+        text += f" 신고일 기준 통지 기한은 {day_text(due)}입니다({days_left_text(due, today)})."
+    return ({"schedule": sorted(rows, key=lambda r: r["deadline"])} if rows else {}), text
 
 
 def process_invention_disclosure(
@@ -33,6 +71,8 @@ def process_invention_disclosure(
     is_within_official_duties: Optional[bool] = None,
     profile: Optional[ProfileName] = None,
     has_advance_succession_rule: Optional[bool] = None,
+    report_date: Optional[date] = None,
+    prior_publication_date: Optional[date] = None,
 ) -> Dict[str, Any]:
     """직무발명 신고를 접수하고 승계 심의 안건 초안을 만듭니다 (국유특허·공공연구기관·민간 기업 프로파일).
 
@@ -44,7 +84,13 @@ def process_invention_disclosure(
         is_within_official_duties: 직무 범위 내 발명인지 여부 (모르면 비움)
         profile: "national", "public_research", "private_company". 비우면 기본 프로파일
         has_advance_succession_rule: (기관·기업 프로파일) 예약승계 계약 또는 근무규정이 있는지 여부 (모르면 비움)
+        report_date: 신고(완성 통지)를 받은 날. 주면 승계 여부 통지 기한을 계산
+        prior_publication_date: 출원 전 가장 이른 공개일. 주면 공지예외 출원 기한을 계산
     """
+    if prior_publication_date:
+        if has_prior_publication is False:
+            raise ValueError("공개일을 입력했는데 has_prior_publication이 false입니다. 공개 여부를 확인하십시오.")
+        has_prior_publication = True
     pm = policy_for(profile)
     if not inventor_names or not all(n.strip() for n in inventor_names):
         raise ValueError("발명자를 1명 이상 입력하십시오.")
@@ -68,7 +114,16 @@ def process_invention_disclosure(
         "has_prior_publication": "출원 전 공개 여부를 받지 못했습니다. 공개했다면 공개일부터 12개월이 출원 한도입니다.",
     }
     missing = [k for k, v in (("is_within_official_duties", is_within_official_duties), ("has_prior_publication", has_prior_publication)) if v is None]
-    urgent = " 출원 전 공개 이력이 있으므로 공개일부터 12개월 이내 출원 여부를 먼저 확인하십시오." if has_prior_publication else ""
+    urgent = (
+        " 출원 전 공개 이력이 있으므로 공개일부터 12개월 이내 출원 여부를 먼저 확인하십시오."
+        if has_prior_publication and not prior_publication_date else ""
+    )
+    schedule, schedule_text = _disclosure_schedule(
+        report_date, prior_publication_date,
+        NATIONAL_NOTICE_MONTHS if pm.is_national else pm.section("invention_procedure")["succession_notice_months"],
+        "규정 제6조 제1항" if pm.is_national else art["succession_notice"],
+    )
+    urgent += schedule_text
     if not pm.is_national:
         months = pm.section("invention_procedure")["succession_notice_months"]
         if has_advance_succession_rule is None:
@@ -82,6 +137,7 @@ def process_invention_disclosure(
             "inventors": inventor_names,
             "rnd_source": research_source,
             "novelty_risk": novelty,
+            **schedule,
             "succession_rule": (
                 f"예약승계 규정 있음: 권리는 발명 완성 때부터 사용자에게 승계됩니다. 승계하지 않으려면 통지를 받은 날부터 "
                 f"{months}개월 이내에 발명자에게 알려야 합니다 ({_cite_paragraph(art['succession_notice'], '제1항')})."
@@ -122,6 +178,7 @@ def process_invention_disclosure(
         "inventors": inventor_names,
         "rnd_source": research_source,
         "novelty_risk": novelty,
+        **schedule,
         "required_documents": [
             "직무발명신고서 (시행규칙 별지 제1호서식)",
             "직무발명의 성질에 대한 설명서 — ① 소속 기관의 업무(관련 조사·연구·시험 기능 유무) ② 발명자의 직무 "
@@ -132,7 +189,8 @@ def process_invention_disclosure(
         "succession_considerations": f"국가승계 결정 시 현재 또는 장래의 실용적 가치 및 산업상 이용가능성 등을 고려 ({art['succession_considerations']})",
         "succession_rule": (
             "발명기관의 장이 직무발명 해당 여부와 국가승계 여부를 결정하고, 승계하지 않기로 하면 신고를 받은 날부터 4개월 이내에 "
-            "발명자에게 서면 통지 (규정 제6조 제1항). 승계하면 지체 없이 국가 명의로 출원하고 외국 출원 여부를 결정 (규정 제7조 제1항)"
+            "발명자에게 서면 통지 (규정 제6조 제1항). 직무발명인지 분쟁 중이면 당사자 합의나 판결 확정일부터 4개월 이내 (같은 조 제2항). "
+            "제3자와 공동발명이면 발명자 지분만 승계 (같은 조 제3항). 승계하면 지체 없이 국가 명의로 출원하고 외국 출원 여부를 결정 (규정 제7조 제1항)"
         ),
         "applicant_name_rule": (
             f"국가 명의 출원 시 부기하는 발명기관의 장 명칭: 중앙행정기관은 그 기관장 명칭, 합의제 행정기관은 그 기관 명칭, "

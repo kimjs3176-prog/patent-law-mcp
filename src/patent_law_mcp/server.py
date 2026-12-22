@@ -122,7 +122,7 @@ def register(fn, name: str, description: str, annotations: ToolAnnotations = LOC
 register(
     process_invention_disclosure,
     "process_invention_disclosure",
-    "직무발명 신고 접수·승계 심의 안건 (국유특허: 시행규칙 제2조 신고서류, 제3조 승계 고려사항, 고시 제26조 국가 명의 부기 명칭, 제4조 등록요청)",
+    "직무발명 신고 접수·승계 심의 안건 (국유특허: 시행규칙 제2조 신고서류, 제3조 승계 고려사항, 고시 제26조 국가 명의 부기 명칭, 제4조 등록요청). 신고일·공개일을 주면 승계 통지 4개월과 공지예외 출원 12개월 기한을 날짜로 계산",
 )
 register(
     calculate_registration_compensation,

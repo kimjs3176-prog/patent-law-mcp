@@ -464,7 +464,17 @@ def plan_national_disposal(
         if patent_expiry_date and end > patent_expiry_date:
             end = patent_expiry_date
             reasons.append(f"존속기간 만료일({patent_expiry_date.isoformat()})을 넘길 수 없으므로 만료일로 제한")
-        term.update({"contract_start_date": contract_start_date.isoformat(), "latest_end_date": end.isoformat(), "extensions": reasons})
+        # 계약기간이 시작일 0시부터면 시작일을 넣어 세므로(민법 제157조 단서) 응당일 전날이 만 3년이다
+        safe_end = end if end == patent_expiry_date else end - timedelta(days=1)
+        term.update({
+            "contract_start_date": contract_start_date.isoformat(),
+            "latest_end_date": end.isoformat(),
+            "recommended_end_date": safe_end.isoformat(),
+            "extensions": reasons,
+        })
+        if safe_end != end:
+            term["note"] = ("latest_end_date는 시작일을 빼고 센 날, recommended_end_date는 시작일을 넣어 센 날입니다. "
+                            "계약기간이 시작일 0시부터면 시작일도 기간에 들어가므로(민법 제157조 단서) recommended_end_date로 정하면 어느 해석으로도 한도를 넘지 않습니다.")
     if preparation_years and preparation_years < proc["preparation_extension_min_years"]:
         warnings.append(f"준비기간이 {proc['preparation_extension_min_years']}년 미만이면 연장 사유가 아닙니다.")
 
@@ -493,7 +503,7 @@ def plan_national_disposal(
     else:
         conclusion = f"{label}은 {paid_text}·{'경쟁입찰로' if competitive else '수의계약으로'} 진행합니다."
     if term.get("latest_end_date"):
-        conclusion += f" 계약기간은 {day_text(date.fromisoformat(term['latest_end_date']))}까지 정할 수 있습니다."
+        conclusion += f" 계약기간 종료일은 {day_text(date.fromisoformat(term['recommended_end_date']))} 이전으로 정하십시오."
     elif disposal_type != "sale":
         conclusion += f" 계약기간은 {proc['max_contract_years']}년 이내가 원칙입니다."
     if bid:

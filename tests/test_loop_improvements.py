@@ -162,3 +162,31 @@ def test_law_abbreviation_and_paragraph_input():
     assert article_code("제15조의2제1항") == "001502"
     with pytest.raises(ValueError):
         article_code("제83조부터 제85조")
+
+
+# ---------------------------------------------------------------- 신고·승계 기한, 계약 종료일
+def test_disclosure_schedule_from_dates(monkeypatch):
+    from patent_law_mcp.tools import employee_invention_practice as eip
+
+    monkeypatch.setattr(eip, "today_kst", lambda: date(2026, 12, 22))
+    r = eip.process_invention_disclosure("발명", ["A"], is_within_official_duties=True, profile="national",
+                                         report_date=date(2026, 10, 31), prior_publication_date=date(2026, 3, 2))
+    by = {row["item"]: row["deadline"] for row in r["schedule"]}
+    assert by == {"승계 여부 통지": "2027-02-28", "공지예외 주장 출원": "2027-03-02"}
+    assert "2027-03-02" in r["conclusion"] and "missing_fields" not in r
+    late = eip.process_invention_disclosure("발명", ["A"], profile="private_company", prior_publication_date=date(2025, 1, 2))
+    assert "이미 지났습니다" in late["conclusion"]
+    assert "schedule" not in eip.process_invention_disclosure("발명", ["A"], profile="national")
+    with pytest.raises(ValueError, match="오늘"):
+        eip.process_invention_disclosure("발명", ["A"], report_date=date(2027, 1, 1))
+    with pytest.raises(ValueError, match="공개일"):
+        eip.process_invention_disclosure("발명", ["A"], has_prior_publication=False, prior_publication_date=date(2026, 1, 1))
+
+
+def test_contract_end_date_counts_start_day():
+    from patent_law_mcp.tools.national_disposal import plan_national_disposal
+
+    term = plan_national_disposal("exclusive", contract_start_date=date(2027, 1, 1))["contract_term"]
+    assert (term["latest_end_date"], term["recommended_end_date"]) == ("2030-01-01", "2029-12-31")
+    capped = plan_national_disposal("exclusive", contract_start_date=date(2027, 1, 1), patent_expiry_date=date(2028, 6, 1))
+    assert capped["contract_term"]["recommended_end_date"] == "2028-06-01"
