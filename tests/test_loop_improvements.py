@@ -845,3 +845,23 @@ def test_spaced_publication_label():
     from patent_law_mcp.tools.kipris_connector import parse_kr_patent_number
 
     assert parse_kr_patent_number("출원 공개번호 10-2011-0091428").kind == "publication"
+
+
+@pytest.mark.parametrize("text,item,status", [
+    ("갑은 을에게 매출에 관한 자료를 제출한다.", "매출 보고 및 장부 열람권", "WARNING"),
+    ("을은 매출 실적에 따라 실시료를 납부하고 세금계산서를 제출한다.", "매출 보고 및 장부 열람권", "REVIEW"),
+    ("최소실시료 3백만원을 계약일로부터 60일내에 납부한다.", "전용실시 최소실시료 3,000,000원 이상·60일 이내 납부", "PASS"),
+    ("을이 계약일로부터 3년이 경과하도록 실시하지 않는 경우 갑은 해지할 수 있다.", "불실시 해지특약", "REVIEW"),
+    ("을이 계약일로부터 2년이 경과하도록 실시하지 않는 경우 갑은 해지할 수 있다.", "불실시 해지특약", "PASS"),
+    ("계약의 유효기간은 1년으로 하고 이의가 없으면 1년씩 자동 연장된다.", "계약기간 3년 이내", "REVIEW"),
+    ("계약기간은 3년으로 하며, 자동 연장되지 않는다.", "계약기간 3년 이내", "PASS"),
+    ("계약기간은 3년으로 하며, 종료 후 5년간 장부를 보존한다.", "계약기간 3년 이내", "PASS"),
+    ("실시기간 : 2027. 1. 1. ∼ 2029. 12. 31. (3년간), 하자보증 기간은 5년으로 한다.", "계약기간 3년 이내", "PASS"),
+    ("계약기간은 3년으로 하고, 만료 후 2년 연장한다.", "계약기간 3년 이내", "PASS"),
+    ("계약기간은 5년으로 한다.", "계약기간 3년 이내", "REVIEW"),
+    ("을은 갑에게 통보한 후 제3자에게 재실시를 허락할 수 있다.", "재실시권", "REVIEW"),
+    ("을은 갑의 허락을 받아 재실시할 수 있다.", "재실시권", "PASS"),
+])
+def test_contract_wording_table(text, item, status):
+    found = _contract_items(text, "exclusive")[item]
+    assert found["status"] == status, found

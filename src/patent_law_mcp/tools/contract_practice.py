@@ -207,7 +207,7 @@ def design_licensing_terms(
 _AMOUNT_RE = re.compile(r"(?<![\d,])((?:\d[\d,]{0,20}\s*(?:억|천만|백만|십만|만|천)\s*){0,4}\d?[\d,]{0,20})\s*원(?!\s*단위)")
 _AMOUNT_PART_RE = re.compile(r"(\d[\d,]*)\s*(억|천만|백만|십만|만|천)?")
 _UNIT = {None: 1, "천": 1_000, "만": 10_000, "십만": 100_000, "백만": 1_000_000, "천만": 10_000_000, "억": 100_000_000}
-_DAYS_RE = re.compile(r"(?<!\d)(\d{1,4})\s*일\s*(?:이내|안에|까지)")
+_DAYS_RE = re.compile(r"(?<!\d)(\d{1,4})\s*일\s*(?:이내|내에|내(?![가-힣])|안에|까지)")
 # 부정 어미: "할 수 없다", "할 수는 없다", "하지는 못한다", "하지 아니한다"
 _CANNOT = r"수\s*(?:는|도)?\s*없"
 _NOT = r"(?:는|도)?\s*(?:아니|않|못)"
@@ -228,7 +228,7 @@ _KO_AMOUNT_RE = re.compile(
 )
 # "₩3,000,000", "금3,000,000" 뒤에 '원'이 없는 표기
 _WON_SIGN_RE = re.compile(r"[₩￦\\]\s*(\d[\d,]{0,20})(?![\d,]*\s*(?:원|억|천|백|십|만))")
-_KO_DAYS_RE = re.compile(r"(?<![가-힣])([이삼사오육칠팔구]?십[일이삼사오육칠팔구]?)\s*일\s*(?:이내|안에|까지)")
+_KO_DAYS_RE = re.compile(r"(?<![가-힣])([이삼사오육칠팔구]?십[일이삼사오육칠팔구]?)\s*일\s*(?:이내|내에|내(?![가-힣])|안에|까지)")
 _DATE = r"(\d{4})\s*(?:년|[.\-/])\s*(\d{1,2})\s*(?:월|[.\-/])\s*(\d{1,2})\s*(?:일|\.)?"
 _DATE_RANGE_RE = re.compile(_DATE + r"\s*(?:\([월화수목금토일]\)\s*)?(?:부터|에서|[~∼～〜\-–])\s*" + _DATE)
 
@@ -397,6 +397,7 @@ def review_licensing_contract(
     practice = pm.section("contract_practice")
     sents = _sentences(contract_text)
     checklist: List[Dict[str, Any]] = []
+    licensor = r"^(?:제\s*\d+\s*조\s*(?:\([^)]*\))?\s*)?[①-⑩]?\s*[\"“'‘]?갑[\"”'’]?\s*(?:은|이)"
 
     if is_exclusive and pm.is_national:
         excl = pm.section("exclusive_licensing")
@@ -449,7 +450,7 @@ def review_licensing_contract(
         checklist.append(_item(name, "REVIEW", "불실시해도 해지할 수 없다는 취지의 문구가 있습니다.", bad))
     elif (periods := [
         m for s in hits for m in [*_durations_months(s, r"\s*(?:이내|안에|내에)"),
-                                  *_durations_months(s, r"\s*(?:이상|간|동안)(?=[^\d]{0,20}(?:실시하지|착수하지|개시하지|중단|불실시))")]
+                                  *_durations_months(s, r"\s*(?:이상|간|동안|(?:이|을)?\s*(?:경과|지나|넘)[가-힣]*)(?=[^\d]{0,20}(?:실시하지|착수하지|개시하지|중단|불실시))")]
     ]) and max(periods) > practice["due_diligence_years"] * 12:
         checklist.append(_item(
             name, "REVIEW",
@@ -460,6 +461,8 @@ def review_licensing_contract(
 
     name = "매출 보고 및 장부 열람권"
     hits = _hits(sents, r"매출|장부|회계|실사|열람|(?:판매|실시|생산|제조|사업화)\s*(?:현황|수량|보고)|실적")
+    # 갑이 을에게 주는 자료나 세금계산서 제출은 을의 매출 보고가 아니다
+    hits = [s for s in hits if not (re.search(licensor, s) and re.search(r"(?:제출|보고|통보|제공)(?:한|하|해)", s))]
     if not hits:
         checklist.append(_item(name, "WARNING", "매출 보고·장부 열람 조항이 없습니다. 사후 감사 지적 대상이 될 수 있습니다."))
     elif bad := next((s for s in hits if re.search(
@@ -468,7 +471,7 @@ def review_licensing_contract(
         s,
     )), None):
         checklist.append(_item(name, "REVIEW", "보고·열람 의무를 배제하는 문구가 있습니다.", bad))
-    elif not (duties := _hits(hits, r"보고|제출|통보|열람|실사")):
+    elif not (duties := [s for s in hits if re.search(r"보고|제출|통보|열람|실사", re.sub(r"(?:세금)?계산서(?:를)?\s*(?:작성하여\s*)?제출", "", s))]):
         checklist.append(_item(name, "REVIEW", "관련 단어는 있으나 보고·열람 의무 문장을 찾지 못했습니다.", hits[0]))
     else:
         checklist.append(_item(name, "PASS", "매출 보고 또는 장부 열람 조항이 있습니다.", duties[0]))
@@ -477,7 +480,6 @@ def review_licensing_contract(
     # "특허를 생산·사용·양도할 수 있다"의 양도는 제품을 넘기는 실시행위(특허법 제2조 제3호)이지 실시권 양도가 아니다
     # 전용실시권자의 "통상실시권을 허락할 수 없다"·"실시권을 이전할 수 없다"도 같은 제한이다 (갑이 스스로 지는 의무는 뺌)
     limits_license = r"실시권(?:을|의|에)?\s*(?:제3자에게\s*|타인에게\s*)?(?:이전|허락(?!\s*받)|설정(?!\s*등록)|처분)"
-    licensor = r"^(?:제\s*\d+\s*조\s*(?:\([^)]*\))?\s*)?[①-⑩]?\s*[\"“'‘]?갑[\"”'’]?\s*(?:은|이)"
     hits = [
         s for s in _hits(sents, limits_license)
         if re.search(_CANNOT + r"|못|금지|승인|동의|승낙", s) and not re.search(licensor + r"|을[\"”'’]?\s*에게", s)
@@ -499,7 +501,11 @@ def review_licensing_contract(
         )
     ), None):
         checklist.append(_item(name, "REVIEW", "승인 없이 재실시·양도를 허용하는 문구가 있습니다.", bad))
-    elif not (limits := _hits(hits, r"승인|동의|승낙|허락|할\s*수\s*없|하지\s*못|금지|제한")):
+    elif not (limits := [
+        s for s in hits
+        # '재실시를 허락할 수 있다'의 허락은 을이 하는 것이지 갑의 허락 조건이 아니다
+        if re.search(r"승인|동의|승낙|허락|할\s*수\s*없|하지\s*못|금지|제한", re.sub(r"(?:재실시|실시)(?:권)?(?:을|를)?\s*허락(?:할\s*수\s*있|하)", "", s))
+    ]):
         checklist.append(_item(
             name, "REVIEW",
             "재실시·양도 조항은 있으나 특허권자(갑)의 승인·동의를 조건으로 하는 제한 문구를 찾지 못했습니다 "
@@ -526,6 +532,9 @@ def review_licensing_contract(
         # "2026년 1월 1일" 같은 날짜의 연도는 기간이 아니다. "3년 6개월", "36개월"은 개월로 합산
         # 같은 문장에 적힌 특허권 존속기간은 계약기간이 아니므로 뺀다
         terms = [re.sub(r"존속\s*기간(?:은|이|\s|\()*(?:" + _DATE_RANGE_RE.pattern + r"|\d{1,2}\s*년)", "존속기간", s) for s in has_term]
+        # 같은 문장에 이어 적은 보증·보존·비밀유지 기간은 계약기간이 아니다
+        side = r"보존|보관|보증|비밀|유예|(?:종료|만료|해지)\s*(?:일\s*)?(?:이?후|부터)(?!.*(?:연장|갱신))"
+        terms = [", ".join(c for c in _clauses(t) if not re.search(side, c)) for t in terms]
         # '만료 3개월 전까지 신청'의 3개월은 통지 기한이다
         terms = [re.sub(r"\d{1,3}\s*(?:개월|년|월)\s*(?:이)?전", "", t) for t in terms]
         if not any(_durations_months(t) or _period_months(t) for t in terms):
@@ -540,6 +549,12 @@ def review_licensing_contract(
                 name, "REVIEW",
                 f"계약기간 {_fmt_months(max(months))}은 {max_years}년을 넘습니다. 준비기간 1년 이상 또는 존속기간 4년 내 만료 사유가 있을 때만 연장할 수 있습니다.",
                 term_evidence,
+            ))
+        elif renewal := next((s for s in sents if re.search(r"자동(?:으로|적으로)?\s*(?:연장|갱신)", s) and not re.search(r"(?:연장|갱신)(?:되|하)지\s*" + _NOT, s)), None):
+            checklist.append(_item(
+                name, "REVIEW",
+                f"계약기간은 {_fmt_months(max(months))}이지만 자동 연장·갱신 문구가 있어 합계가 {max_years}년을 넘을 수 있습니다. 자동 연장을 빼거나 총 {max_years}년 이내로 제한하십시오.",
+                renewal,
             ))
         else:
             checklist.append(_item(name, "PASS", f"계약기간 {_fmt_months(max(months))}.", term_evidence))
