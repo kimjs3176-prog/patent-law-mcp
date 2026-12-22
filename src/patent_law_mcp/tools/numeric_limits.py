@@ -71,10 +71,12 @@ def _word(text: str) -> str:
 
 def _target(text: str, start: int, end: int) -> str:
     """수치에 붙은 대상: 뒤의 '…%의 밀가루' 또는 바로 앞의 '밀가루 …%'."""
-    after = re.match(rf"\s*(?:이상|이하|초과|미만)?의\s*({_WORD})(?:\s+({_WORD}))?", text[end:end + 60])
+    after = re.match(rf"\s*(?:이상|이하|초과|미만)?의\s*({_WORD})(?:\s+({_WORD}))?(?:\s+({_WORD}))?", text[end:end + 60])
     if after and (w := _word(after.group(1))):
         # '10%의 홍삼 추출물'
         noun = _word(after.group(2) or "")
+        if noun in _EXTRACTION_WORDS and (last := _word(after.group(3) or "")) in _GENERIC_NOUNS and after.group(1) == w:
+            return w + noun + last  # '10%의 홍삼 열수 추출물'
         return w + noun if noun in _GENERIC_NOUNS and after.group(1) == w else w
     before = re.search(rf"(?:({_WORD})\s+)?({_WORD})\s*(?:약|대략)?\s*$", text[max(0, start - 30):start])
     if not before:

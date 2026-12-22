@@ -955,6 +955,7 @@ def test_dimension_limits(claim, spec, result):
     ("홍삼 열수 추출물 10~20 중량부", "인삼 열수 추출물 25 중량부", "제품 수치 미확인"),
     ("홍삼 열수 추출물 10~20 중량부", "홍삼 열수 추출물 25 중량부", "범위 밖"),
     ("10~20 중량%의 홍삼 추출물", "홍삼 추출물 15%", "범위 안"),
+    ("10~20 중량%의 홍삼 열수 추출물", "홍삼 열수 추출물 15%", "범위 안"),
     ("10~20 중량%의 밀가루", "밀가루 15%", "범위 안"),
 ])
 def test_ingredient_names_with_generic_nouns(claim, spec, result):
@@ -1095,3 +1096,30 @@ def test_process_named_before_the_value(claim, spec, result):
     from patent_law_mcp.tools.numeric_limits import compare_limits
 
     assert [r["result"] for r in compare_limits(claim, spec)] == [result]
+
+
+def test_random_limits_are_never_judged_wrongly():
+    """범위 안/밖을 알고 만든 문장에서 반대로 답하지 않는다 (미확인은 허용)."""
+    import random
+
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    rng = random.Random(3)
+    foods = ["밀가루", "설탕", "홍삼 추출물", "인삼 열수 추출물", "소금"]
+    steps = ["건조", "발효", "추출", "살균", "증숙", "숙성"]
+    for _ in range(600):
+        low = rng.randint(5, 60)
+        high = low + rng.randint(2, 30)
+        inside = rng.random() < 0.5
+        value = rng.randint(low, high) if inside else rng.choice([high + rng.randint(1, 20), low - rng.randint(1, 4)])
+        other = rng.randint(1, 99)
+        if rng.random() < 0.5:
+            a, b = rng.sample(foods, 2)
+            claim = rng.choice([f"{a} {low}~{high} 중량%", f"{low} 내지 {high} 중량%의 {a}"])
+            spec = rng.choice([f"{b} {other}중량%, {a} {value}중량%를 섞는다", f"{a} {value} 중량%와 {b} {other} 중량%를 넣는다"])
+        else:
+            a, b = rng.sample(steps, 2)
+            claim = rng.choice([f"{low}~{high}℃에서 {a}하는 단계", f"상기 {a} 단계는 {low}~{high}℃에서 수행되는"])
+            spec = rng.choice([f"{other}℃에서 {b}한 후 {value}℃에서 {a}한다", f"{a} 단계는 {value}℃에서 수행하며 {b} 단계는 {other}℃에서 수행한다"])
+        results = [r["result"] for r in compare_limits(claim, spec)]
+        assert results in (["범위 안" if inside else "범위 밖"], ["제품 수치 미확인"]), (claim, spec, results)
