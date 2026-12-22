@@ -10,7 +10,7 @@ from typing import Annotated, Any, Dict, List
 
 from pydantic import Field
 
-from patent_law_mcp.tools.claim_utils import split_claim_elements
+from patent_law_mcp.tools.claim_utils import is_dependent_claim, split_claim_elements
 from patent_law_mcp.tools.numeric_limits import compare_limits
 
 _STOPWORDS = {
@@ -145,17 +145,22 @@ def verify_tech_transfer_scope_match(
     else:
         verdict = "제품 설명에서 청구항 구성요소가 확인되지 않습니다. 대상 특허나 도입 범위를 다시 검토하십시오."
 
+    dependent = is_dependent_claim(claim_text)
+    if dependent:
+        verdict = "종속항만 입력됐습니다. 인용한 상위 항의 구성요소도 모두 갖춰야 하므로 독립항부터 대조하십시오. " + verdict
+
     if outside:
         verdict = f"제품 수치가 청구항 범위를 벗어난 구성이 있습니다: {'; '.join(outside)}. 균등 여부는 별도로 검토하십시오. " + verdict
     if unknown_limits:
         verdict += f" 제품에서 확인할 수치: {', '.join(unknown_limits)}."
 
     return {
+        **({"warnings": ["입력한 청구항은 다른 항을 인용하는 종속항입니다. 상위 항의 구성은 대조하지 않았습니다."]} if dependent else {}),
         "claimed_subject_matter": subject or "미확인",
         "verified_elements": results,
         "matched_elements": f"{matched_count}/{len(results)}",
         "licensing_necessity_evaluation": verdict,
-        "method_note": "키워드와 수치 대조이며 동의어·상위개념·균등물은 판단하지 못합니다. 수치는 대상(예: 밀가루)과 단위가 함께 적힌 경우만 비교합니다. 부정 표현('~없이', '~미적용')은 불일치로 봅니다.",
+        "method_note": "키워드와 수치 대조이며 동의어·상위개념·균등물은 판단하지 못합니다. 수치는 대상(예: 밀가루, 건조)과 단위가 함께 적힌 경우만 비교합니다. 부정 표현('~없이', '~미적용')은 불일치로 봅니다.",
         "disclaimer": "기술이전 상담용 1차 검토 자료이며, 침해 여부 판단은 변리사 감정을 거쳐야 합니다.",
     }
 

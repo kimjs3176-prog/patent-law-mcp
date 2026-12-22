@@ -608,3 +608,11 @@ def test_history_gives_register_number_and_transfers(monkeypatch):
     })
     r = deadlines.check_patent_rights_status("KR20190050037A")
     assert "10-2012416" in r["conclusion"] and "이전된 이력" in r["conclusion"]
+
+
+def test_scope_match_warns_on_dependent_claim():
+    from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
+
+    dep = verify_tech_transfer_scope_match("제1항에 있어서, 상기 펀칭 단계는 50~80℃에서 수행되는 제조방법.", "떡을 펀칭한다")
+    assert "종속항" in dep["warnings"][0] and "독립항부터" in dep["licensing_necessity_evaluation"]
+    assert "warnings" not in verify_tech_transfer_scope_match(DEODEOK, "더덕을 증숙한다")
