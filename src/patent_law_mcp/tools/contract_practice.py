@@ -362,14 +362,24 @@ def review_licensing_contract(
             # 최소실시료 문장에 처음 나오는 금액·기간을 그 조항의 값으로 본다 (연체료 등 다른 금액과 섞지 않음)
             amounts = next((a for s in hits if (a := _amounts(s))), [])
             days = next((d for s in hits if (d := _durations_days(s))), [])
+            # 일수 없이 '2개월 이내'로만 적은 납부 기한: 두 달은 59~62일이라 60일을 넘을 수 있다
+            pay_months = [] if days else next((m for s in hits if (m := _durations_months(s, r"\s*(?:이내|안에|내에)"))), [])
+            months_unclear = bool(pay_months) and 31 * pay_months[0] > deadline
             problems = []
+            if pay_months and 28 * pay_months[0] > deadline:
+                problems.append(f"납부 기한 {_fmt_months(pay_months[0])}이 기준 {deadline}일보다 깁니다.")
             if amounts and amounts[0] < min_royalty:
                 problems.append(f"기재 금액 {amounts[0]:,}원이 기준 {min_royalty:,}원보다 적습니다.")
             if days and days[0] > deadline:
                 problems.append(f"납부 기한 {days[0]}일이 기준 {deadline}일보다 깁니다.")
             if problems:
                 checklist.append(_item(name, "FAIL", " ".join(problems), hits[0]))
-            elif not amounts or not days:
+            elif amounts and months_unclear:
+                checklist.append(_item(
+                    name, "REVIEW",
+                    f"납부 기한 {_fmt_months(pay_months[0])}은 달에 따라 {deadline}일을 넘을 수 있습니다. '{deadline}일 이내'로 고치십시오.", hits[0],
+                ))
+            elif not amounts or not (days or pay_months):
                 checklist.append(_item(name, "REVIEW", "금액 또는 납부 기한을 숫자로 찾지 못했습니다.", hits[0]))
             else:
                 checklist.append(_item(name, "PASS", "금액·기한이 기준을 충족합니다.", hits[0]))

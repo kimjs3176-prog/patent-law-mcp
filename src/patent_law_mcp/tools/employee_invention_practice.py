@@ -7,7 +7,7 @@
 - evaluate_exclusive_renewal: 전용실시계약 갱신 검토
 """
 
-from datetime import date
+from datetime import date, timedelta
 from fractions import Fraction
 from decimal import Decimal
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
@@ -19,7 +19,7 @@ from patent_law_mcp.config import today_kst
 
 from patent_law_mcp.policies.policy_manager import PolicyManager, ProfileName, policy_for, policy_manager
 from patent_law_mcp.tools.contract_practice import require_choice
-from patent_law_mcp.tools.deadlines import calculate_patent_deadline, period_end
+from patent_law_mcp.tools.deadlines import calculate_patent_deadline, holiday_name, period_end
 
 NATIONAL_NOTICE_MONTHS = 4  # 국가공무원 등 직무발명 규정 제6조 제1항
 
@@ -442,21 +442,36 @@ ApplicantScale = Literal["farmer", "sme", "middle", "large"]
 
 
 def evaluate_unutilized_free_license(
-    registration_years_elapsed: Annotated[int, Field(ge=0)],
+    registration_years_elapsed: Annotated[Optional[int], Field(ge=0)] = None,
     applicant_scale: Optional[ApplicantScale] = None,
     has_prior_license: Optional[bool] = None,
     has_joint_patentee: Optional[bool] = None,
     joint_consent: Optional[bool] = None,
+    registration_date: Optional[date] = None,
 ) -> Dict[str, Any]:
     """등록 후 일정 기간 실시되지 않은 국유특허의 무상 통상실시 해당 여부를 검토합니다.
 
     Args:
-        registration_years_elapsed: 등록 후 경과 연수
+        registration_years_elapsed: 등록 후 경과 연수 (registration_date를 주면 생략)
         applicant_scale: 신청자 규모 ("farmer", "sme", "middle", "large")
         has_prior_license: 그동안 실시(계약) 이력이 있는지 여부
         has_joint_patentee: 민간 공동권리자가 있는지 여부
         joint_consent: 공동권리자 동의서 확보 여부. 확인되지 않은 항목은 생략
+        registration_date: 설정등록일. 주면 경과 연수와 요건을 채우는 날을 도구가 계산
     """
+    if registration_date:
+        today = today_kst()
+        if registration_date > today:
+            raise ValueError(f"등록일({registration_date.isoformat()})이 오늘({today.isoformat()})보다 뒤입니다. 날짜를 확인하십시오.")
+        # 등록일은 빼고 세므로(민법 제157조) n년째 응당일이 지나야 만 n년이 지난 것이다
+        elapsed = today.year - registration_date.year
+        while elapsed > 0 and period_end(registration_date, months=12 * elapsed) >= today:
+            elapsed -= 1
+        if registration_years_elapsed is not None and registration_years_elapsed != elapsed:
+            raise ValueError(f"등록일로 계산한 경과 연수({elapsed}년)와 registration_years_elapsed({registration_years_elapsed}년)가 다릅니다. 하나만 입력하십시오.")
+        registration_years_elapsed = elapsed
+    if registration_years_elapsed is None:
+        raise ValueError("registration_date(등록일) 또는 registration_years_elapsed(경과 연수)를 입력하십시오.")
     if joint_consent is not None and has_joint_patentee is not True:
         raise ValueError("공동권리자가 있는 경우에만 동의 여부를 입력하십시오.")
     if applicant_scale is not None:
@@ -472,6 +487,8 @@ def evaluate_unutilized_free_license(
     if registration_years_elapsed < threshold or has_prior_license:
         reason = (
             f"등록 후 {registration_years_elapsed}년으로 기준({threshold}년)에 못 미칩니다."
+            + (f" {day_text(period_end(registration_date, months=12 * threshold) + timedelta(days=1))}부터 기간 요건을 채웁니다."
+               if registration_date and not has_prior_license else "")
             if registration_years_elapsed < threshold
             else "실시(계약) 이력이 있어 미활용 특허 요건에 해당하지 않습니다."
         )
@@ -548,13 +565,14 @@ def evaluate_unutilized_free_license(
 def evaluate_exclusive_renewal(
     cumulative_commercial_revenue_krw: Annotated[int, Field(ge=0)],
     cumulative_investment_krw: Annotated[int, Field(ge=0)],
-    expiry_days_remaining: int,
+    expiry_days_remaining: Optional[int] = None,
     followup_research_or_regulatory_tests: Optional[bool] = None,
     diplomatic_or_defense_need: Optional[bool] = None,
     only_licensee_can_practice: Optional[bool] = None,
     inventor_info_unavailable: Optional[bool] = None,
     revenue_insufficient_for_period: Optional[bool] = None,
     has_commercialization_record_or_effort: Optional[bool] = None,
+    contract_end_date: Optional[date] = None,
 ) -> Dict[str, Any]:
     """국유특허 전용실시계약의 갱신 가능성을 고시 제10조(발명진흥법 제10조의2)에 따라 검토합니다.
 
@@ -563,7 +581,7 @@ def evaluate_exclusive_renewal(
     Args:
         cumulative_commercial_revenue_krw: 누적 사업화수익 (원)
         cumulative_investment_krw: 사업화를 위해 투자한 누적 비용 (원)
-        expiry_days_remaining: 계약 만료까지 남은 일수 (이미 지났으면 음수)
+        expiry_days_remaining: 계약 만료까지 남은 일수 (이미 지났으면 음수, contract_end_date를 주면 생략)
         followup_research_or_regulatory_tests: 사업화를 위한 후속연구 또는 허가·등록 시험을 하려는지 (제1항 제2호)
         diplomatic_or_defense_need: 외교상·국방상 이유로 계속 실시할 필요가 있는지 (제3호)
         only_licensee_can_practice: 전용실시권자의 기술·설비가 아니면 실시하기 어려운지 (제4호)
@@ -571,7 +589,15 @@ def evaluate_exclusive_renewal(
         revenue_insufficient_for_period: 사업화수익이 전용실시기간에 비해 부족하다고 인정되는지 (제2항)
         has_commercialization_record_or_effort: 사업화 실적이 있거나 사업화 노력을 계속했는지 (제3항 전제 요건).
             모르면 비워 두십시오 — 갱신 사유가 있어도 '판단보류'로 답합니다
+        contract_end_date: 계약 만료일. 주면 남은 일수와 신청 마감일을 도구가 계산
     """
+    if contract_end_date:
+        left = (contract_end_date - today_kst()).days
+        if expiry_days_remaining is not None and expiry_days_remaining != left:
+            raise ValueError(f"만료일로 계산한 남은 일수({left}일)와 expiry_days_remaining({expiry_days_remaining}일)이 다릅니다. 하나만 입력하십시오.")
+        expiry_days_remaining = left
+    if expiry_days_remaining is None:
+        raise ValueError("contract_end_date(계약 만료일) 또는 expiry_days_remaining(남은 일수)을 입력하십시오.")
     if cumulative_commercial_revenue_krw < 0 or cumulative_investment_krw < 0:
         raise ValueError("수익과 투자 비용은 0 이상이어야 합니다.")
 
@@ -594,6 +620,11 @@ def evaluate_exclusive_renewal(
         grounds[0] += f" — 수익 {cumulative_commercial_revenue_krw:,}원 < 투자 {cumulative_investment_krw:,}원"
 
     on_time = expiry_days_remaining >= deadline
+    apply_by: Optional[date] = None
+    if contract_end_date:
+        apply_by = contract_end_date - timedelta(days=deadline)
+        while holiday_name(apply_by) is not None:  # 거꾸로 세는 기한은 휴일이라고 뒤로 미룰 수 없다
+            apply_by -= timedelta(days=1)
     missing: List[str] = []
     unchecked = [k for k, met in checks.items() if met is None]
     if revenue_insufficient_for_period is None:
@@ -629,9 +660,15 @@ def evaluate_exclusive_renewal(
             else "수익이 투자 비용 이상이라 투자비 미회수 사유는 없습니다. 후속연구, 외교·국방, 대체 곤란, 발명자 정보, 수익 부족 가운데 해당하는 사유가 있는지 확인해야 합니다 (고시 제10조 제1항·제2항)."
         ),
     }[decision]
+    if apply_by and decision != "부적격":
+        conclusion += (
+            f" 신청 마감은 {day_text(apply_by)}입니다({days_left_text(apply_by, today_kst())})." if apply_by >= today_kst()
+            else " 신청 마감이 휴일에 걸려 있으니 오늘 바로 신청하십시오."
+        )
     return lead({
         "decision": decision,
         **({"missing_fields": missing} if missing else {}),
+        **({"contract_end_date": contract_end_date.isoformat(), "apply_by": apply_by.isoformat()} if contract_end_date and apply_by else {}),
         "assessment": assessment,
         "regulatory_basis": f"{art['exclusive_renewal']} (전용실시계약의 갱신)",
         "verified_renewal_grounds": grounds,

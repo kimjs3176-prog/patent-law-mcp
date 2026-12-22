@@ -190,3 +190,34 @@ def test_contract_end_date_counts_start_day():
     assert (term["latest_end_date"], term["recommended_end_date"]) == ("2030-01-01", "2029-12-31")
     capped = plan_national_disposal("exclusive", contract_start_date=date(2027, 1, 1), patent_expiry_date=date(2028, 6, 1))
     assert capped["contract_term"]["recommended_end_date"] == "2028-06-01"
+
+
+def test_free_license_and_renewal_accept_dates(monkeypatch):
+    from patent_law_mcp.tools import employee_invention_practice as eip
+
+    monkeypatch.setattr(eip, "today_kst", lambda: date(2026, 12, 22))
+    ok = eip.evaluate_unutilized_free_license(registration_date=date(2023, 12, 21), has_prior_license=False, has_joint_patentee=False)
+    assert ok["decision"] == "적격"
+    early = eip.evaluate_unutilized_free_license(registration_date=date(2023, 12, 22))
+    assert early["decision"] == "부적격" and "2026-12-23" in early["conclusion"]
+    with pytest.raises(ValueError, match="다릅니다"):
+        eip.evaluate_unutilized_free_license(5, registration_date=date(2023, 12, 22))
+    with pytest.raises(ValueError, match="registration_date"):
+        eip.evaluate_unutilized_free_license()
+
+    r = eip.evaluate_exclusive_renewal(1, 2, contract_end_date=date(2027, 3, 2), has_commercialization_record_or_effort=True)
+    assert r["apply_by"] == "2027-01-29"  # 30일 전은 1월 31일(일) → 앞선 업무일
+    assert "2027-01-29" in r["conclusion"]
+    late = eip.evaluate_exclusive_renewal(1, 2, contract_end_date=date(2027, 1, 10))
+    assert late["decision"] == "부적격"
+    with pytest.raises(ValueError, match="contract_end_date"):
+        eip.evaluate_exclusive_renewal(1, 2)
+
+
+@pytest.mark.parametrize("term, status", [("1개월 이내", "PASS"), ("2개월 이내", "REVIEW"), ("3개월 이내", "FAIL"), ("60일 이내", "PASS")])
+def test_minimum_royalty_deadline_in_months(term, status):
+    from patent_law_mcp.tools.contract_practice import review_licensing_contract
+
+    text = f"제3조(최소실시료) 을은 최소실시료 3,000,000원을 계약체결일로부터 {term}에 납부한다."
+    item = next(c for c in review_licensing_contract(text, profile="national")["checklist"] if "최소실시료" in c["item"])
+    assert item["status"] == status

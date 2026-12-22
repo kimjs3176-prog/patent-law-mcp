@@ -154,12 +154,12 @@ register(
 register(
     evaluate_unutilized_free_license,
     "evaluate_unutilized_free_license",
-    "[국유특허 전용] 등록 후 일정 기간 미실시된 국유특허의 무상 통상실시 해당 여부와 후속 유상 전환 조건 검토. 미확인 이력·공동권리·동의 여부는 생략. 적격 미확정 시 eligible_for_free_license=null",
+    "[국유특허 전용] 등록 후 일정 기간 미실시된 국유특허의 무상 통상실시 해당 여부와 후속 유상 전환 조건 검토. 미확인 이력·공동권리·동의 여부는 생략. 등록일(registration_date)을 주면 경과 연수를 계산. 적격 미확정 시 eligible_for_free_license=null",
 )
 register(
     evaluate_exclusive_renewal,
     "evaluate_exclusive_renewal",
-    "[국유특허 전용] 전용실시계약 갱신 검토 (투자금 미회수·인허가 시험 진행 사유 자동 판정, 신청 기한 확인)",
+    "[국유특허 전용] 전용실시계약 갱신 검토 (투자금 미회수·인허가 시험 진행 사유 자동 판정). 계약 만료일(contract_end_date)을 주면 신청 마감일 계산",
 )
 register(
     calculate_disposal_compensation,
