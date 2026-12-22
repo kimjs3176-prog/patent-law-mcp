@@ -297,7 +297,7 @@ def _with_list_header(sents: List[str]) -> List[str]:
 def _is_heading(sentence: str) -> bool:
     """'제5조(불실시 해지)'처럼 내용 없이 제목만 있는 줄."""
     body = re.sub(r"^제\s*\d+\s*조(?:의\s*\d+)?", "", sentence).strip(" ().:：[]【】")
-    return len(body) <= 25 and not re.search(r"\d|(?:다|음|함|됨|것|요구권|의무)$|[:：|]", body)
+    return len(body) <= 25 and not re.search(r"\d|(?:다|음|함|됨|것|요구권|의무|가능|불가|금지|필요)$|[:：|]|매\s*(?:분기|반기|년|월)", body)
 
 
 def _pass_or_heading(name: str, comment: str, hits: List[str]) -> Dict[str, Any]:

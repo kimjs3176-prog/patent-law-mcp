@@ -923,7 +923,7 @@ def test_rounded_shares_error_tells_how_to_fix():
 
 @pytest.mark.parametrize("claim,spec,result", [
     ("pH 5.5~6.5로 조정하는 단계", "pH 6.0으로 조정한다", "범위 안"),
-    ("pH 5.5~6.5로 조정하는 단계", "배양액의 pH는 7.2로 맞춘다", "범위 밖"),
+    ("pH 5.5~6.5로 조정하는 단계", "pH를 7.2로 맞춘다", "범위 밖"),
     ("pH 5.5 내지 pH 6.5에서 배양하는 단계", "pH를 6으로 하여 배양한다", "범위 안"),
     ("pH 4 이하에서 추출하는 단계", "pH 3.5에서 추출한다", "범위 안"),
     ("pH 5.5~6.5에서 배양하는 단계", "pH 4에서 추출한다", "제품 수치 미확인"),
@@ -952,6 +952,8 @@ def test_dimension_limits(claim, spec, result):
 @pytest.mark.parametrize("claim,spec,result", [
     ("홍삼 추출물 10~20 중량부", "인삼 추출물 25 중량부", "제품 수치 미확인"),
     ("홍삼 추출물 10~20 중량부", "홍삼추출물 25 중량부", "범위 밖"),
+    ("홍삼 열수 추출물 10~20 중량부", "인삼 열수 추출물 25 중량부", "제품 수치 미확인"),
+    ("홍삼 열수 추출물 10~20 중량부", "홍삼 열수 추출물 25 중량부", "범위 밖"),
     ("10~20 중량%의 홍삼 추출물", "홍삼 추출물 15%", "범위 안"),
     ("10~20 중량%의 밀가루", "밀가루 15%", "범위 안"),
 ])
@@ -1052,3 +1054,32 @@ def test_third_review_scope_match(claim, spec, matched):
     from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
 
     assert [e["is_matched"] for e in verify_tech_transfer_scope_match(claim, spec)["verified_elements"]] == matched
+
+
+# ---------------------------------------------------------------- 네 번째 독립 검토에서 재현된 문제
+@pytest.mark.parametrize("claim,spec,result", [
+    ("발효액의 pH는 5.5~6.5", "세척수의 pH는 8.0이다.", "제품 수치 미확인"),
+    ("발효액의 pH 5.5~6.5", "발효액의 pH는 6.0이다. 세척수의 pH는 8.0이다.", "범위 안"),
+    ("pH 5.5~6.5의 완충액", "완충액의 pH는 7.0이다.", "범위 밖"),
+])
+def test_ph_belongs_to_its_liquid(claim, spec, result):
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    assert [r["result"] for r in compare_limits(claim, spec)] == [result]
+
+
+@pytest.mark.parametrize("keyword,spec,state", [
+    ("coating", "the device has coatings", "present"), ("sensing", "a sensor", "present"), ("spring", "a spray nozzle", "absent"),
+    ("전원", "별도의 전원이 불필요한 무선 장치", "negated"), ("제어부", "제어부가 불필요한 전력을 차단한다", "present"),
+    ("히터", "히터는 전력을 많이 사용하지 않도록 제어된다", "present"), ("펌프", "펌프는 공기를 포함하지 않게 액체를 이송한다", "present"),
+    ("카메라", "별도의 카메라를 사용하지 않도록 설계", "negated"), ("펌프", "펌프를 두지 않게 설계하여", "negated"),
+])
+def test_keyword_presence(keyword, spec, state):
+    from patent_law_mcp.tools.claims_practice import _present
+
+    assert _present(keyword, spec) == state
+
+
+def test_note_style_clauses_are_not_headings():
+    items = _contract_items("불실시 시 계약 해지 가능\n매 분기 매출 보고")
+    assert items["불실시 해지특약"]["status"] == items["매출 보고 및 장부 열람권"]["status"] == "PASS"

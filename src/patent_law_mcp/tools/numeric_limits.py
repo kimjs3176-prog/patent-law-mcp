@@ -50,6 +50,7 @@ _DIMENSIONS = "직경|지름|외경|내경|길이|두께|폭|너비|높이|깊�
 _DIMENSION_SYNONYMS = {"지름": "직경", "너비": "폭", "입경": "입도"}
 
 
+_EXTRACTION_WORDS = {"열수", "냉수", "에탄올", "메탄올", "주정", "알코올", "물", "용매", "초임계", "건조", "동결건조", "발효", "농축"}
 _GENERIC_NOUNS = {"추출물", "추출액", "농축액", "농축물", "분말", "가루", "용액", "수용액", "오일", "발효물", "발효액", "배양액", "건조물", "분쇄물", "혼합물", "액", "껍질", "뿌리", "잎", "줄기", "씨", "종자"}
 
 
@@ -80,7 +81,12 @@ def _target(text: str, start: int, end: int) -> str:
         return ""
     w = _word(before.group(2))
     # '홍삼 추출물'과 '인삼 추출물'은 다른 원료다
-    return _word(before.group(1) or "") + w if w in _GENERIC_NOUNS else w
+    if w not in _GENERIC_NOUNS:
+        return w
+    source = _word(before.group(1) or "")
+    if source in _EXTRACTION_WORDS and (first := re.search(rf"({_WORD})\s+{source}\s+{w}", text[max(0, start - 40):start])):
+        source = _word(first.group(1)) + source  # '홍삼 열수 추출물'
+    return source + w
 
 
 def _dimension(text: str, start: int, end: int) -> Tuple[str, str]:
@@ -158,6 +164,11 @@ def _subject_of(text: str, m: "re.Match[str]", kind: str) -> Dict[str, Any]:
     if re.search(r"(?:하여|하고|한|된|되어|시켜|에서|으로)$", target):
         target = ""
     dimension = ""
+    if kind == "pH":  # 발효액의 pH와 세척수의 pH는 비교하지 않는다
+        after = re.match(rf"\s*(?:이상|이하|초과|미만)?의\s*({_WORD})", text[m.end():m.end() + 40])
+        before = re.search(rf"({_WORD})\s+pH\s*$", text[max(0, m.start() - 30):m.start()], re.I)
+        owner = _word((after or before).group(1)) if after or before else ""  # type: ignore[union-attr]
+        target = ("" if re.search(r"(?:하여|하고|한|되어|시켜|며)$", owner) else owner) + "pH"
     if kind == "길이":
         owner, dimension = _dimension(text, *m.span())
         target = owner if dimension else target

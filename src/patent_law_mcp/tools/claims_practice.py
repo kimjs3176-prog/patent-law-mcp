@@ -27,10 +27,14 @@ _STOPWORDS |= {
     "wherein", "comprising", "comprises", "including", "configured", "which", "that", "each", "least", "one", "plurality",
 }
 # '흔들리지 않게', '끊김 없이'는 그 구성이 없다는 뜻이 아니다
-_NEGATION = re.compile(r"(?<!끊김 )(?<!빈틈 )(?<!흔들림 )(?<!막힘 )(?<!손상 )(?<!중단 )없이|없는|없음|없다|없으며|미적용|미사용|미장착|제외|생략|불필요(?!한)|배제|(?:(?:사용|포함|적용|장착|설치|이용|구비)하|쓰|두|넣|거치|갖추)지\s*않|않(?!게|도록)|아니|\bno\b|\bnot\b|\bwithout\b|\bnone\b|\blacks?\b")
+_NEGATION = re.compile(r"(?<!끊김 )(?<!빈틈 )(?<!흔들림 )(?<!막힘 )(?<!손상 )(?<!중단 )없이|없는|없음|없다|없으며|미적용|미사용|미장착|제외|생략|불필요(?!한\s+\S+[을를])|배제|않(?!게|도록)|아니|\bno\b|\bnot\b|\bwithout\b|\bnone\b|\blacks?\b")
 _NEGATION_BEFORE = re.compile(r"\b(?:without|no|not|lacks?|free of|absence of)\b[\w\s-]{0,12}$")
 
 
+# '카메라를 사용하지 않도록'은 카메라가 없다는 뜻이지만 '히터는 전력을 많이 사용하지 않도록'은 아니다 (사이에 다른 목적어가 있음)
+_NEGATED_SO_THAT = re.compile(
+    r"\S{0,4}\s*(?:[가-힣]*[^을를\s]\s+){0,3}(?:(?:사용|포함|적용|장착|설치|이용|구비)하|쓰|두|넣|거치|갖추)지\s*않(?:게|도록)"
+)
 # '카메라를 쓰되 제어부는 없는'의 부정은 앞의 카메라에 걸리지 않는다
 _WINDOW_END = re.compile(r"[.,;\n]|으나\s|지만\s|되\s|며\s|는데\s|(?:하|되|두|쓰|있|없|이|갖추|시키)고\s(?!있)|\s대신")
 _LIST_REST = re.compile(r"(?:(?:와|과)?\s*,\s*[가-힣A-Za-z0-9]+(?=\s*,|\s+및\s))*(?:(?:와|과)?\s*,\s*(?=[가-힣A-Za-z0-9]+\s+및\s))?")
@@ -52,7 +56,7 @@ def _keyword_pattern(keyword: str) -> str:
     if len(keyword) == 1 and not keyword.isascii():
         return rf"(?<![가-힣]){keyword}(?=(?:을|를|이|가|은|는|의|에|과|와|로|으로|에서|도|만)?(?![가-힣]))"
     if keyword.isascii() and (m := re.fullmatch(r"([a-z]{3,})(?:ing|ed|es|s)", keyword.lower())):
-        return rf"\b{m.group(1)}(?:ing|ed|es|s|er|ers|e)?\b"  # drying ↔ dry, sensors ↔ sensor
+        return rf"\b{m.group(1)}(?:ings?|ed|es|s|ers?|ors?|e)?\b"  # drying ↔ dry, sensors ↔ sensor
     return re.escape(keyword.lower())
 
 
@@ -93,7 +97,7 @@ def _present(keyword: str, spec: str) -> str:
         # 같은 절 끝까지 (예: "급속 냉각 설비는 사용하지 않는다")
         window = _WINDOW_END.split(window)[0]
         before = re.split(r"[.,;\n]", spec[max(0, m.start() - 25): m.start()])[-1]
-        if not _NEGATION.search(window) and not _NEGATION_BEFORE.search(before):
+        if not _NEGATION.search(window) and not _NEGATED_SO_THAT.match(window) and not _NEGATION_BEFORE.search(before):
             return "present"
     return "negated" if found else "absent"
 
