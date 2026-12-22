@@ -978,3 +978,13 @@ def test_parts_by_weight_base_is_its_own_element(claim, elements):
     from patent_law_mcp.tools.claim_utils import split_claim_elements
 
     assert split_claim_elements(claim)[0] == elements
+
+
+def test_portfolio_warns_about_repeated_patents():
+    from patent_law_mcp.tools.deadlines import PortfolioPatent, check_portfolio_annuities
+
+    def run(*ids):
+        return check_portfolio_annuities([PortfolioPatent(patent_id=i, registration_date="2024-01-05", application_date="2022-01-01") for i in ids])
+
+    assert "10-1234567" in run("10-1234567", "10-7654321", "10-1234567")["warnings"][0]
+    assert "warnings" not in run("10-1234567", "10-7654321")

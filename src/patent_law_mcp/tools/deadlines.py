@@ -578,9 +578,12 @@ def check_portfolio_annuities(
     if fee_rows:
         total = sum(row.get("payable_now_krw", row["fee_krw"]) for row in fee_rows)
         conclusion += f" 임박·추가납부 {len(fee_rows)}건의 납부액은 오늘 기준 {total:,}원입니다."
+    ids = [row["patent_id"].strip() for row in rows]
+    repeated = sorted({i for i in ids if ids.count(i) > 1})
     return lead({
         "as_of": today.isoformat(),
         "alert_days": alert_days,
+        **({"warnings": [f"같은 번호가 두 번 이상 들어 있습니다: {', '.join(repeated[:10])}. 건수와 납부액이 겹쳐 계산되었을 수 있으니 목록을 확인하십시오."]} if repeated else {}),
         "summary": counts,
         "patents": rows,
         "note": "납부 이력은 입력값 기준입니다. 실제 납부·소멸 여부는 등록원부로 확인하십시오.",
