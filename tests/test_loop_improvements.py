@@ -587,3 +587,24 @@ def test_real_claim_forms(claim, elements, subject):
     from patent_law_mcp.tools.claim_utils import split_claim_elements
 
     assert split_claim_elements(claim) == (elements, subject)
+
+
+def test_history_gives_register_number_and_transfers(monkeypatch):
+    """KR20190050037A 실제 이력: 공개번호로 조회해도 등록번호와 권리 이전을 알 수 있다."""
+    from patent_law_mcp.tools import deadlines, kipris_connector
+
+    events = [
+        {"date": "2019-05-10", "title": "Publication of KR20190050037A", "type": "publication"},
+        {"date": "2019-08-20", "title": "Application granted", "type": "granted"},
+        {"date": "2019-08-20", "title": "Publication of KR102012416B1", "type": "publication"},
+        {"date": "2024-07-31", "title": "Assigned to 대한민국(관리청: 특허청장, 승계청: 농촌진흥청장)", "type": "reassignment"},
+    ]
+    facts = kipris_connector.history_facts(events)
+    assert facts["register_number"] == "10-2012416" and facts["publication_number"] == "10-2019-0050037"
+    assert facts["transfers"][0]["date"] == "2024-07-31" and kipris_connector.history_facts([]) == {}
+    monkeypatch.setattr(kipris_connector, "fetch_patent_smart", lambda *a, **k: {
+        "found": True, "title": "항균성 조성물", "applicants": ["전북대학교산학협력단", "대한민국(농촌진흥청장)"], "applicant": "",
+        "application_number": "10-2017-0145125", "application_date": "2017-11-02", "register_number": "", "events": events, "source": "t",
+    })
+    r = deadlines.check_patent_rights_status("KR20190050037A")
+    assert "10-2012416" in r["conclusion"] and "이전된 이력" in r["conclusion"]

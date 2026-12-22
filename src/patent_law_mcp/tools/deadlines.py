@@ -633,7 +633,7 @@ def check_patent_rights_status(
         ownership: 등록원부로 확인한 현재 권리자 — "state"(국가 단독, 특허료 면제), "joint_with_state"(국가와 공유), "other"
         fee_category: 특허료 감경 대상 (금액 계산용)
     """
-    from patent_law_mcp.tools.kipris_connector import fetch_patent_smart
+    from patent_law_mcp.tools.kipris_connector import fetch_patent_smart, history_facts
 
     patent = fetch_patent_smart(patent_identifier, number_type, refresh=refresh)
     if not patent["found"]:
@@ -665,6 +665,9 @@ def check_patent_rights_status(
         "events": patent.get("events", []),
         **({"cached": True, "cache_note": "캐시된 조회 결과입니다. 최신 상태는 refresh=true로 다시 조회하십시오."} if patent.get("cached") else {}),
     }
+    history = history_facts(patent.get("events") or [])
+    if history:
+        result["history"] = history
     if app_date:
         result["term"] = calculate_patent_term(app_date, extension_days=extension_days, as_of=as_of)
     else:
@@ -705,5 +708,10 @@ def check_patent_rights_status(
     if hint:
         result["ownership_hint"] = hint
         parts.insert(1, hint)
+    if ownership is None and history.get("transfers"):
+        latest = history["transfers"][-1]
+        parts.insert(1, f"{latest['date']}에 '{latest['to']}' 앞으로 권리가 이전된 이력이 있어 공보의 권리자와 현재 권리자가 다를 수 있습니다.")
+    if not result["patent"]["register_number"] and history.get("register_number"):
+        parts.insert(1, f"등록번호는 {history['register_number']}로 보입니다(Google Patents 이력).")
     return lead(result, " ".join(parts))
 

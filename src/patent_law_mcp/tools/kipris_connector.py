@@ -333,6 +333,27 @@ def fetch_from_kipris_api(application_digits: str, service_key: str) -> Tuple[Op
 
 
 # ---------------------------------------------------------------- 통합 조회
+def history_facts(events: List[Dict[str, str]]) -> Dict[str, Any]:
+    """Google Patents 이력에서 같은 출원의 등록·공개번호, 등록 이력일, 권리 이전 기록을 뽑습니다 (비공식 자료)."""
+    facts: Dict[str, Any] = {}
+    transfers = []
+    for ev in events:
+        title, day = ev.get("title", ""), ev.get("date", "")
+        if m := re.fullmatch(r"Publication of KR10(\d{7})B\d", title):
+            facts["register_number"] = f"10-{m.group(1)}"
+        elif m := re.fullmatch(r"Publication of KR(?:10)?((?:19|20)\d{2})(\d{7})A", title):
+            facts["publication_number"] = f"10-{m.group(1)}-{m.group(2)}"
+        elif title == "Application granted":
+            facts["granted_event_date"] = day
+        elif m := re.match(r"Assigned to\s+(.+)", title):
+            transfers.append({"date": day, "to": m.group(1).strip()})
+    if transfers:
+        facts["transfers"] = sorted(transfers, key=lambda t: t["date"])
+    if facts:
+        facts["note"] = "Google Patents 이력에서 읽은 값입니다. 등록 이력일은 등록공고일일 수 있고 권리 이전은 지분 일부일 수 있으니 등록원부로 확인하십시오."
+    return facts
+
+
 def fetch_patent_smart(
     patent_identifier: Annotated[str, Field(min_length=5, max_length=40)],
     number_type: NumberType = "auto",
@@ -410,10 +431,12 @@ def fetch_patent_smart(
     data.pop("_check", None)
     data.pop("_meta_numbers", None)
     applicants = data.get("applicants") or []
+    history = history_facts(data.get("events") or [])
     result = {
         "found": True,
         "requested": requested,
         **data,
+        **({"history": history} if history else {}),
         "applicant": ", ".join(applicants) if applicants else "미확인",
         "ipc_code": (data.get("ipc_codes") or [""])[0],
         "attempts": attempts,
