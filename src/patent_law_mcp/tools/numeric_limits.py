@@ -24,9 +24,11 @@ _UNIT = (
     r"|(?:시간|초|분(?!의\s*\d)|일)(?=[^가-힣]|$|간|동안|이상|이하|초과|미만|내지|에서|정도|씩|까지|의|로|을|를|에|은|는|이\s)"
 )
 _NUM = r"(\d+(?:,\d{3})*(?:\.\d+)?)"
-_RANGE = re.compile(rf"(?<![\d.]){_NUM}\s*({_UNIT})?\s*(?:~|∼|～|〜|-|–|내지|에서)\s*{_NUM}\s*({_UNIT})", re.I)
-_ONE_SIDED = re.compile(rf"(?<![\d.]){_NUM}\s*({_UNIT})\s*(이상|이하|초과|미만)", re.I)
-_VALUE = re.compile(rf"(?<![\d.]){_NUM}\s*({_UNIT})", re.I)
+_SIGN = r"((?:(?<![\d.A-Za-z%℃])[-−–]|영하\s*)?)"  # 영하 온도에만 쓴다
+_TOLERANCE = re.compile(rf"(?<![\d.]){_SIGN}{_NUM}\s*({_UNIT})?\s*±\s*{_NUM}\s*({_UNIT})", re.I)
+_RANGE = re.compile(rf"(?<![\d.±]){_SIGN}{_NUM}\s*({_UNIT})?\s*(?:~|∼|～|〜|-|–|내지|에서)\s*{_SIGN}{_NUM}\s*({_UNIT})", re.I)
+_ONE_SIDED = re.compile(rf"(?<![\d.±]){_SIGN}{_NUM}\s*({_UNIT})\s*(이상|이하|초과|미만)", re.I)
+_VALUE = re.compile(rf"(?<![\d.±]){_SIGN}{_NUM}\s*({_UNIT})", re.I)
 _WORD = r"[가-힣A-Za-z]+"
 _PARTICLE = re.compile(r"(?<=[가-힣])(?:으로|에서|은|는|이|가|을|를|의|에|로|와|과)$")
 _NOT_TARGET = {"약", "대략", "기준", "각각", "동안", "이상", "이하", "초과", "미만", "내지", "및", "또는", "상기", "온도", "시간", "함량", "범위", "정도", "총", "전체", "단계", "공정", "조건"}
@@ -36,9 +38,10 @@ def _float(text: str) -> float:
     return float(text.replace(",", ""))
 
 
-def _scale(value: str, unit: str) -> Tuple[str, float]:
+def _scale(sign: str, value: str, unit: str) -> Tuple[str, float]:
     kind, factor = _UNITS[unit.lower()]
-    return kind, round(_float(value) * factor, 9)
+    v = round(_float(value) * factor, 9)
+    return kind, -v if sign and kind == "온도" else v
 
 
 def _word(text: str) -> str:
@@ -56,60 +59,79 @@ def _target(text: str, start: int, end: int) -> str:
 
 
 def claim_limits(element: str) -> List[Dict[str, Any]]:
-    """구성요소의 수치한정: 원문 표기, 단위 종류, 하한·상한(기준 단위), 경계 포함 여부, 대상."""
+    """글에 적힌 수치 범위: 원문 표기, 단위 종류, 하한·상한(기준 단위), 경계 제외 여부, 대상."""
     out: List[Dict[str, Any]] = []
     spans: List[Tuple[int, int]] = []
-    for m in _RANGE.finditer(element):
-        low, low_unit, high, unit = m.groups()
-        kind, hi = _scale(high, unit)
-        low_kind, lo = _scale(low, low_unit or unit)
-        if kind != low_kind or lo > hi:
-            continue
+
+    def add(m: "re.Match[str]", kind: str, low: Optional[float], high: Optional[float], strict: bool = False) -> None:
         spans.append(m.span())
-        out.append({"text": m.group(0), "kind": kind, "low": lo, "high": hi, "open": False, "target": _target(element, *m.span())})
+        out.append({"text": m.group(0).strip(), "kind": kind, "low": low, "high": high, "open": strict, "target": _target(element, *m.span())})
+
+    for m in _TOLERANCE.finditer(element):
+        sign, mid, mid_unit, tol, unit = m.groups()
+        kind, center = _scale(sign, mid, mid_unit or unit)
+        tol_kind, width = _scale("", tol, unit)
+        if kind == tol_kind:
+            add(m, kind, round(center - width, 9), round(center + width, 9))
+    for m in _RANGE.finditer(element):
+        low_sign, low, low_unit, high_sign, high, unit = m.groups()
+        kind, hi = _scale(high_sign, high, unit)
+        low_kind, lo = _scale(low_sign, low, low_unit or unit)
+        if kind == low_kind and lo <= hi:
+            add(m, kind, lo, hi)
     for m in _ONE_SIDED.finditer(element):
         if any(s <= m.start() < e for s, e in spans):
             continue
-        kind, v = _scale(m.group(1), m.group(2))
-        word = m.group(3)
-        out.append({
-            "text": m.group(0), "kind": kind, "open": word in ("초과", "미만"), "target": _target(element, *m.span()),
-            "low": v if word in ("이상", "초과") else None, "high": v if word in ("이하", "미만") else None,
-        })
+        kind, v = _scale(m.group(1), m.group(2), m.group(3))
+        word = m.group(4)
+        add(m, kind, v if word in ("이상", "초과") else None, v if word in ("이하", "미만") else None, word in ("초과", "미만"))
     return out
 
 
-def _spec_values(spec: str, kind: str, target: str) -> List[Tuple[str, float]]:
-    found = []
+def _spec_ranges(spec: str, kind: str, target: str) -> List[Dict[str, Any]]:
+    """제품 설명에서 같은 대상에 적힌 값. 하나로 적힌 값은 하한과 상한이 같은 범위로 봅니다."""
+    ranges = claim_limits(spec)
+    covered = [m.span() for rx in (_TOLERANCE, _RANGE, _ONE_SIDED) for m in rx.finditer(spec)]
     for m in _VALUE.finditer(spec):
-        k, v = _scale(m.group(1), m.group(2))
-        # '중량%'로 한정한 값을 제품 설명은 그냥 '%'로 적는 경우가 많다
-        if (k == kind or (k == "%" and kind in ("중량비", "부피비"))) and _target(spec, *m.span()) == target:
-            found.append((m.group(0), v))
-    return found
+        if any(s <= m.start() < e for s, e in covered):
+            continue
+        k, v = _scale(m.group(1), m.group(2), m.group(3))
+        ranges.append({"text": m.group(0).strip(), "kind": k, "low": v, "high": v, "open": False, "target": _target(spec, *m.span())})
+    # '중량%'로 한정한 값을 제품 설명은 그냥 '%'로 적는 경우가 많다
+    return [r for r in ranges if r["target"] == target and (r["kind"] == kind or (r["kind"] == "%" and kind in ("중량비", "부피비")))]
 
 
-def _inside(v: float, limit: Dict[str, Any]) -> bool:
-    lo, hi, strict = limit["low"], limit["high"], limit["open"]
-    return (lo is None or (v > lo if strict else v >= lo)) and (hi is None or (v < hi if strict else v <= hi))
+def _relation(product: Dict[str, Any], limit: Dict[str, Any]) -> str:
+    """제품 범위가 청구항 범위에 대해 'inside' | 'outside' | 'overlap'."""
+    inf = float("inf")
+    p_lo, p_hi = (-inf if product["low"] is None else product["low"]), (inf if product["high"] is None else product["high"])
+    c_lo, c_hi = (-inf if limit["low"] is None else limit["low"]), (inf if limit["high"] is None else limit["high"])
+    touching_excluded = product["open"] or limit["open"]
+    if p_hi < c_lo or p_lo > c_hi or (touching_excluded and (p_hi == c_lo or p_lo == c_hi)):
+        return "outside"
+    edge_excluded = limit["open"] and not product["open"]
+    low_ok = p_lo > c_lo or (p_lo == c_lo and (c_lo == -inf or not edge_excluded))
+    high_ok = p_hi < c_hi or (p_hi == c_hi and (c_hi == inf or not edge_excluded))
+    return "inside" if low_ok and high_ok else "overlap"
 
 
 def compare_limits(element: str, spec: str) -> List[Dict[str, Optional[str]]]:
     """수치한정마다 제품 설명의 값과 비교한 결과."""
     rows = []
     for limit in claim_limits(element):
-        values = _spec_values(spec, limit["kind"], limit["target"]) if limit["target"] else []
-        if not values:
+        products = _spec_ranges(spec, limit["kind"], limit["target"]) if limit["target"] else []
+        relations = {_relation(p, limit) for p in products}
+        if not products:
             result = "제품 수치 미확인"
-        elif all(_inside(v, limit) for _, v in values):
+        elif relations == {"inside"}:
             result = "범위 안"
-        elif any(_inside(v, limit) for _, v in values):
-            result = "일부 값만 범위 안"
-        else:
+        elif relations == {"outside"}:
             result = "범위 밖"
+        else:
+            result = "일부만 범위 안"
         rows.append({
             "claim_limit": f"{limit['target']} {limit['text']}".strip(),
-            "product_value": ", ".join(t for t, _ in values) or None,
+            "product_value": ", ".join(p["text"] for p in products) or None,
             "result": result,
         })
     return rows

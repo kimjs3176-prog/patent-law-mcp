@@ -54,7 +54,7 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
     text = unicodedata.normalize("NFKC", identifier).strip().upper()  # 전각 숫자도 읽는다
     if number_type == "auto":
         # "공개번호 10-2011-0091428"처럼 종류를 함께 적으면 그 종류로 본다 — 출원번호와 형식이 같아 숫자만으로는 다른 특허를 찾게 된다
-        labels = {kind for word, kind in (("출원", "application"), ("등록", "registration"), ("공개", "publication")) if word in text}
+        labels = {kind for word, kind in (("출원", "application"), ("등록", "registration"), ("공개", "publication")) if word in text.replace("출원공개", "공개")}
         if len(labels) == 1:
             number_type = labels.pop()  # type: ignore[assignment]
         elif re.search(r"(?<!\d)10-\d{7}-\d{4}(?!\d)", text):

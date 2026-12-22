@@ -204,7 +204,7 @@ def design_licensing_terms(
 
 # ---------------------------------------------------------------- 계약서 검토
 # "1억 2백만원", "10,000,000원", "1천만 원" — 앞이 숫자·쉼표면 시작하지 않아 긴 숫자열에서도 선형 시간
-_AMOUNT_RE = re.compile(r"(?<![\d,])((?:\d[\d,]{0,20}\s*(?:억|천만|백만|십만|만|천)\s*){0,4}\d?[\d,]{0,20})\s*원")
+_AMOUNT_RE = re.compile(r"(?<![\d,])((?:\d[\d,]{0,20}\s*(?:억|천만|백만|십만|만|천)\s*){0,4}\d?[\d,]{0,20})\s*원(?!\s*단위)")
 _AMOUNT_PART_RE = re.compile(r"(\d[\d,]*)\s*(억|천만|백만|십만|만|천)?")
 _UNIT = {None: 1, "천": 1_000, "만": 10_000, "십만": 100_000, "백만": 1_000_000, "천만": 10_000_000, "억": 100_000_000}
 _DAYS_RE = re.compile(r"(?<!\d)(\d{1,4})\s*일\s*(?:이내|안에|까지)")
@@ -215,7 +215,12 @@ _NOT = r"(?:는|도)?\s*(?:아니|않|못)"
 
 # "금 삼백만원", "일금 일천오백만 원정" — 한글 숫자 금액
 _KO_DIGIT = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
-_KO_AMOUNT_RE = re.compile(r"(?<![가-힣\d])(?<!\d\s)(?:일?금\s*)?([일이삼사오육칠팔구십백천만억]{1,30})\s*원")
+# '금' 없이 쓴 한 글자('천원', '만 원', '이 원칙')는 단위나 다른 말이므로 금액으로 보지 않는다
+_KO_AMOUNT_RE = re.compile(
+    r"(?<![가-힣\d])(?<!\d\s)(?<!단위\s)(?<!단위:)(?<!단위:\s)"
+    r"(?:일?금\s*([일이삼사오육칠팔구십백천만억]{1,30})|([일이삼사오육칠팔구십백천만억]{2,30}))\s*원"
+    r"(?!\s*단위)(?=$|[^가-힣]|정|을|은|이|으로|의|에|과|까지|부터|미만|상당|씩)"
+)
 # "₩3,000,000", "금3,000,000" 뒤에 '원'이 없는 표기
 _WON_SIGN_RE = re.compile(r"[₩￦\\]\s*(\d[\d,]{0,20})(?![\d,]*\s*(?:원|억|천|백|십|만))")
 _KO_DAYS_RE = re.compile(r"(?<![가-힣])([이삼사오육칠팔구]?십[일이삼사오육칠팔구]?)\s*일\s*(?:이내|안에|까지)")
@@ -318,7 +323,7 @@ def _parse_krw(expr: str) -> Optional[int]:
 def _amounts(sentence: str) -> List[int]:
     """금액을 문장에 나온 순서대로 돌려줍니다 (숫자·한글 숫자·₩ 표기)."""
     found = [(m.start(), _parse_krw(m.group(1))) for m in _AMOUNT_RE.finditer(sentence)]
-    found += [(m.start(), _ko_number(m.group(1))) for m in _KO_AMOUNT_RE.finditer(sentence)]
+    found += [(m.start(), _ko_number(m.group(1) or m.group(2))) for m in _KO_AMOUNT_RE.finditer(sentence)]
     found += [(m.start(), _parse_krw(m.group(1))) for m in _WON_SIGN_RE.finditer(sentence)]
     return [a for _, a in sorted(found, key=lambda x: x[0]) if a]
 
@@ -478,7 +483,9 @@ def review_licensing_contract(
         max_years = pm.section("disposal_procedure")["max_contract_years"]
         name = f"계약기간 {max_years}년 이내 ({art['contract_term']})"
         # "2026년 1월 1일" 같은 날짜의 연도는 기간이 아니다. "3년 6개월", "36개월"은 개월로 합산
-        months = [m for s in has_term for m in [*_durations_months(s), *_period_months(s)]]
+        # 같은 문장에 적힌 특허권 존속기간은 계약기간이 아니므로 뺀다
+        terms = [re.sub(r"존속\s*기간(?:은|이|\s|\()*(?:" + _DATE_RANGE_RE.pattern + r"|\d{1,2}\s*년)", "존속기간", s) for s in has_term]
+        months = [m for s in terms for m in [*_durations_months(s), *_period_months(s)]]
         if not months:
             checklist.append(_item(name, "REVIEW", "계약기간을 연·개월 단위 숫자로 찾지 못했습니다.", has_term[0] if has_term else None))
         elif max(months) > max_years * 12:

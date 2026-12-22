@@ -30,7 +30,21 @@ _TRANSITION_RE = re.compile(
 # "~를 구비하고, 상기 …인 것을 특징으로 하는 X": 이 연결형 뒤는 특징부
 _LINKING_RE = re.compile(r"하(?:고|며)$")
 _FEATURE_RE = re.compile(r"특징으로\s*하는\s")
-_CLAUSE_END_RE = re.compile(r"(?:하고|되고|이고|하며|되며|이며|하여|되어|하거나|되거나|면서|있어서|에서|[가-힣](?:은|는|에))$")
+_CLAUSE_END_RE = re.compile(r"(?:하고|되고|이고|하며|되며|이며|하여|되어|하거나|되거나|면서|있어서|에서|[가-힣](?:은|는|에)"
+    # '세척한 후,', '가열 시,', '회전할 수 있도록,' 같은 부사절
+    r"|\s(?:후|뒤|시|때|전|경우|다음)|[가-힣]{2}[후시]|이후|도록|통해|따라|위해|으로|(?:하|되|이)면)$"
+)
+# 나열 조사로 끝난 것처럼 보이는 낱말
+_NOUNS_IN_GWA = ("결과", "성과", "경과", "통과", "초과", "투과", "학과", "약과", "한과", "석과", "견과", "열과")
+
+
+def _strip_list_particle(part: str) -> str:
+    """'이송부와' → '이송부', '콩과' → '콩'. 받침이 맞지 않으면('사과', '효과') 낱말의 일부로 보고 그대로 둡니다."""
+    m = re.search(r"([가-힣])([와과])$", part)
+    if not m or part.endswith(_NOUNS_IN_GWA):
+        return part
+    has_final = (ord(m.group(1)) - 0xAC00) % 28 != 0
+    return part[:-1] if has_final == (m.group(2) == "과") else part
 
 METHOD_WORDS = ("방법", "공정", "제조법", "method", "process")
 APPARATUS_WORDS = ("장치", "시스템", "모듈", "기기", "센서", "설비", "기구", "apparatus", "system", "device", "machine", "assembly")
@@ -67,11 +81,18 @@ def _split_inline_list(body: str) -> List[str]:
     if len(parts) < 2 or any(_CLAUSE_END_RE.search(p) for p in parts[:-1]):
         return [body]
     last = re.sub(r"^(?:및|또는)\s+", "", parts[-1])
-    parts[-1:] = [p.strip() for p in re.split(r"\s+및\s+", last) if p.strip()] if last == parts[-1] else [last]
-    if len(parts) < 3 and "및" not in body and not re.search(r"[와과],", body):
+    if last == parts[-1]:
+        tail = [p.strip() for p in re.split(r"\s+및\s+", last) if p.strip()]
+        # "온도 및 습도를 측정하는 센서"는 센서 하나다. 어디까지 한 구성인지 알 수 없으면 나누지 않는다
+        if len(tail) > 1 and re.match(r"(?!이를|상기)\S+[을를]\s", tail[-1]) and not re.search(r"(?:단계|공정|과정)$", tail[-2]):
+            return [body]
+        parts[-1:] = tail
+    else:
+        parts[-1] = last
+    stripped = [_strip_list_particle(p) for p in parts[:-1]] + parts[-1:]
+    if len(parts) < 3 and "및" not in body and stripped == parts:
         return [body]
-    # "이송부와, 촬영부와,": 나열 조사 제거 (받침 있으면 과, 없으면 와)
-    return [re.sub(r"(?<=[가-힣])[와과]$", "", p) if re.search(r"[와과],", body) else p for p in parts]
+    return stripped
 
 
 def split_claim_elements(claim: str) -> Tuple[List[str], str]:

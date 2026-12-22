@@ -57,6 +57,8 @@ def _stem(token: str) -> str:
 
 
 def _keywords(element: str) -> List[str]:
+    if re.fullmatch(r"[가-힣]", element.strip()):
+        return [element.strip()]  # '물', '배'처럼 한 글자로만 된 구성요소
     out: List[str] = []
     for tok in re.findall(r"[가-힣A-Za-z0-9]{2,}", element):
         if tok.isdigit():

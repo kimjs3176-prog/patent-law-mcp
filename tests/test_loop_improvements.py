@@ -474,3 +474,84 @@ def test_grounding_reports_word_figures_it_cannot_fix(summary, expected):
 
     r = ground_summary_figures(summary, "실시예의 떡은 경도가 비교예보다 30% 감소하였다.")
     assert r.get("needs_manual_check") == expected
+
+
+# ---------------------------------------------------------------- 독립 검토에서 재현된 오류
+@pytest.mark.parametrize("clause", [
+    "최소실시료(단위: 천원)는 5,000천원으로 하고 계약일부터 60일 이내에 납부한다.",
+    "최소실시료는 만 원 단위로 산정한 금 5,000,000원으로 하고 계약일부터 60일 이내에 납부한다.",
+    "최소실시료는 이 원칙에 따라 금 5,000,000원으로 하고 계약일부터 60일 이내에 납부한다.",
+    "최소실시료는 금오백만원정으로 하고 계약일부터 60일 이내에 납부한다.",
+])
+def test_unit_words_are_not_amounts(clause):
+    from patent_law_mcp.tools.contract_practice import review_licensing_contract
+
+    assert review_licensing_contract(clause, "exclusive", "national")["checklist"][0]["status"] == "PASS"
+
+
+def test_patent_term_is_not_contract_term():
+    from patent_law_mcp.tools.contract_practice import review_licensing_contract
+
+    text = "제1조 계약기간은 2027년 1월 1일부터 2029년 12월 31일까지로 하며, 특허권의 존속기간(2020년 1월 1일부터 2040년 1월 1일까지)을 넘지 못한다."
+    item = next(c for c in review_licensing_contract(text, "exclusive", "national")["checklist"] if c["item"].startswith("계약기간"))
+    assert item["status"] == "PASS" and "3년" in item["comment"]
+
+
+@pytest.mark.parametrize("claim, spec, expected", [
+    ("8 내지 20 중량%의 밀가루", "5~15 중량%의 밀가루", "일부만 범위 안"),
+    ("8 내지 20 중량%의 밀가루", "15~25 중량%의 밀가루", "일부만 범위 안"),
+    ("15 내지 20 중량%의 밀가루", "10~30 중량%의 밀가루", "일부만 범위 안"),
+    ("15 내지 20 중량%의 밀가루", "16~18 중량%의 밀가루", "범위 안"),
+    ("15 내지 20 중량%의 밀가루", "21~30 중량%의 밀가루", "범위 밖"),
+    ("밀가루 10 내지 20 중량%", "밀가루 5 중량% 이상", "일부만 범위 안"),
+    ("-20℃ 이하의 냉동고", "-30℃의 냉동고", "범위 안"),
+    ("-20℃ 이하의 냉동고", "영하 10℃의 냉동고", "범위 밖"),
+    ("-20~-10℃의 냉동고", "-15℃의 냉동고", "범위 안"),
+    ("50~80℃의 오븐", "60±5℃의 오븐", "범위 안"),
+    ("50~80℃의 오븐", "78±5℃의 오븐", "일부만 범위 안"),
+])
+def test_product_ranges_and_negative_temperatures(claim, spec, expected):
+    from patent_law_mcp.tools.numeric_limits import compare_limits
+
+    assert [x["result"] for x in compare_limits(claim, spec)] == [expected]
+
+
+@pytest.mark.parametrize("claim, elements", [
+    ("사과, 배 및 감초를 포함하는 음료", ["사과", "배", "감초"]),
+    ("이송부와, 촬영부와, 제어부를 포함하는 장치", ["이송부", "촬영부", "제어부"]),
+    ("본체, 온도 및 습도를 측정하는 센서를 포함하는 장치", ["본체, 온도 및 습도를 측정하는 센서"]),
+    ("쌀을 세척한 후, 10℃에서 건조하는 단계 및 분쇄하는 단계를 포함하는 제조방법", ["쌀을 세척한 후, 10℃에서 건조하는 단계 및 분쇄하는 단계"]),
+    ("축이 회전할 수 있도록, 베어링 및 모터를 포함하는 장치", ["축이 회전할 수 있도록, 베어링 및 모터"]),
+])
+def test_list_split_does_not_invent_elements(claim, elements):
+    from patent_law_mcp.tools.claim_utils import split_claim_elements
+
+    assert split_claim_elements(claim)[0] == elements
+
+
+def test_single_syllable_elements_are_matched():
+    from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
+
+    assert verify_tech_transfer_scope_match("사과, 배 및 감초를 포함하는 음료", "사과와 배와 감초를 넣은 음료")["matched_elements"] == "3/3"
+
+
+def test_cited_patent_is_not_taken_as_own_registration_number():
+    from patent_law_mcp.tools.document_parser import parse_raw_patent_text
+
+    cited = "공개특허공보(A)\n(11) 공개번호 10-2019-0092345\n(21) 출원번호 10-2018-0012345\n(54) 발명의 명칭 떡\n선행기술문헌\n특허문헌\n등록특허 10-1234567\n청구항 1\n쌀을 포함하는 떡."
+    assert parse_raw_patent_text(cited)["register_number"] == ""
+    spec = "【발명의 명칭】 떡\n【특허문헌】\n등록특허 10-1234567\n【청구항 1】\n쌀을 포함하는 떡."
+    assert parse_raw_patent_text(spec)["register_number"] == ""
+
+
+def test_quote_check_keeps_decimal_point_and_number_boundary():
+    from patent_law_mcp.tools.commercialization import _missing_quotes
+
+    source = "본 발명은 수율 3.5% 향상 효과가 있다."
+    assert _missing_quotes({"a": "수율 35% 향상", "b": "5% 향상", "c": "“수율 3.5% 향상”"}, source) == ["a", "b"]
+
+
+def test_application_publication_number_label():
+    from patent_law_mcp.tools.kipris_connector import parse_kr_patent_number
+
+    assert parse_kr_patent_number("출원공개번호 10-2011-0091428").kind == "publication"

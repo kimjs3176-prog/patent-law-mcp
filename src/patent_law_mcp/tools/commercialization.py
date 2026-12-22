@@ -51,7 +51,15 @@ def _rubric() -> Dict[str, Any]:
 
 def _squash(text: str) -> str:
     """공백·따옴표·문장부호 차이를 무시하고 비교하기 위한 정규화."""
-    return re.sub(r"[\s\"'“”‘’「」『』.,;:·ㆍ()\[\]]", "", text).lower()
+    text = re.sub(r"[\"'“”‘’「」『』,;:·ㆍ()\[\]]|\.(?!\d)|(?<!\d)\.", "", text)  # 소수점은 남긴다
+    return re.sub(r"\s", "", text).lower()
+
+
+def _quoted_in(piece: str, source: str) -> bool:
+    """원문에 그대로 있는지. '5%'가 '35%'나 '3.5%'의 일부로 맞지 않게 수의 경계를 확인합니다."""
+    head = r"(?<!\d)(?<!\d\.)" if piece[0].isdigit() else ""
+    tail = r"(?!\d|\.\d)" if piece[-1].isdigit() else ""
+    return bool(re.search(head + re.escape(piece) + tail, source))
 
 
 def _missing_quotes(hits: Dict[str, str], source_text: str) -> List[str]:
@@ -62,7 +70,7 @@ def _missing_quotes(hits: Dict[str, str], source_text: str) -> List[str]:
         if evidence.startswith("[IPC 자동 판정]"):
             continue
         pieces = [q for part in re.split(r"…|\.{3}|⋯|\(중략\)", evidence) if len(q := _squash(part)) >= 2]
-        if not pieces or any(q not in source for q in pieces):
+        if not pieces or any(not _quoted_in(q, source) for q in pieces):
             missing.append(hid)
     return missing
 

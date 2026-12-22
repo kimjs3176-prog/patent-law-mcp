@@ -6,9 +6,10 @@
 
 import json
 import re
+from collections import Counter
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 from pydantic import Field
 
@@ -65,6 +66,29 @@ _PAGE_FURNITURE = re.compile(
 _DATE = r"\d{4}\s*(?:년|[.\-/])\s*\d{1,2}\s*(?:월|[.\-/])\s*\d{1,2}"
 
 
+def _strip_page_furniture(text: str) -> Tuple[str, str]:
+    """쪽 번호와 머리글을 지우고 (본문, 머리글의 등록번호)를 돌려줍니다.
+
+    '등록특허 10-…' 한 줄은 선행기술문헌에 인용한 남의 특허일 수 있으므로,
+    문서 맨 앞에 있거나 되풀이되거나 쪽 번호 바로 옆에 있을 때만 머리글로 봅니다.
+    """
+    lines = list(_PAGE_FURNITURE.finditer(text))
+    numbers = [(re.search(r"\d{2}-(?:\d{4}-)?\d{7}", m.group(0)), m) for m in lines]
+    counts = Counter(n.group(0) for n, _ in numbers if n)
+    page_edges = {edge for n, m in numbers if not n for edge in m.span()}
+    drop, heads = [], []
+    for n, m in numbers:
+        if not n:
+            drop.append(m.span())
+        elif counts[n.group(0)] > 1 or not text[: m.start()].strip() or page_edges & set(m.span()):
+            drop.append(m.span())
+            if "등록특허" in m.group(0):
+                heads.append(n.group(0))
+    for start, end in reversed(drop):
+        text = text[:start] + text[end:]
+    return text, heads[0] if heads else ""
+
+
 def _date_field(code: str, label: str, text: str) -> str:
     """서지 날짜를 YYYY-MM-DD로. 없거나 달력에 없는 날짜면 빈 값."""
     raw = _first(rf"(?:【{label}】|\({code}\)\s*{label}|^[ \t]*{label})\s*[:：]?\s*({_DATE})", text, re.M)
@@ -119,14 +143,15 @@ def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20, max_leng
     """
     text = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
     warnings: List[str] = []
-    running_head = _first(r"^[ \t]*등록특허(?:공보)?[ \t]+(\d{2}-\d{7})[ \t]*$", text, re.M)
-    text = _PAGE_FURNITURE.sub("", text)
+    text, running_head = _strip_page_furniture(text)
 
     # 공보의 긴 명칭은 여러 줄로 나뉜다 — 다음 INID 코드 "(57)" 앞까지 최대 3줄
     title = _first(r"\(54\)\s*발명의\s*명칭\s*[:：]?\s*((?:[^\n]+\n\s*){1,3}?)(?=\(\d{2}\))", text) or _first(r"(?:【발명의\s*명칭】|\(54\)\s*발명의\s*명칭|발명의\s*명칭)\s*[:：]?\s*([^\n]+)", text)
     application_number = _first(rf"(?:【출원번호】|\(21\)\s*출원번호|출원번호)\s*[:：]?\s*({_PAT_NO})", text)
-    register_number = _first(rf"(?:【등록번호】|\(11\)\s*등록번호|등록번호)\s*[:：]?\s*({_REG_NO})(?!\d)", text) or running_head
+    register_number = _first(rf"(?:【등록번호】|\(11\)\s*등록번호|등록번호)\s*[:：]?\s*({_REG_NO})(?!\d)", text)
     publication_number = _first(rf"(?:\(11\)\s*공개번호|공개번호)\s*[:：]?\s*({_PAT_NO})", text)
+    if not register_number and not re.search(r"공개특허공보|\(11\)\s*공개번호", text):
+        register_number = running_head
 
     # 공보 (73)/(71): patent-video-skill holders_from_text로 이름만 추출 (주소 줄 제거)
     applicants, holder_kind = holders_from_text(text)
