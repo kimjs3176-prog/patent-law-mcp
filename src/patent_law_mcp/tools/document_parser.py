@@ -13,6 +13,7 @@ from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 from pydantic import Field
 
+from patent_law_mcp.answer import lead
 from patent_law_mcp.tools.claim_utils import is_deleted_claim, is_dependent_claim, normalize_ws
 from patent_law_mcp.upstream.gazette_holders import holders_from_text
 
@@ -153,6 +154,15 @@ def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20, max_leng
     if not register_number and not re.search(r"공개특허공보|\(11\)\s*공개번호", text):
         register_number = running_head
 
+    # 분할·변경출원은 존속기간을 원출원일부터 세므로 원출원 정보를 따로 읽는다 (특허법 제52조 제2항)
+    original_number = _first(rf"(?:\(62\)\s*원출원|【원출원[^】]*】|^[ \t]*원출원(?:의\s*표시|번호)?)[^\d\n]{{0,20}}(?:\n\s*)?(?:특허|실용신안)?\s*({_PAT_NO})", text, re.M)
+    original_date = _date_field("62", "원출원일자", text)
+    if original_number:
+        warnings.append(
+            "분할·변경출원입니다. 존속기간은 이 출원의 출원일이 아니라 원출원일부터 계산하십시오 (특허법 제52조 제2항·제53조 제2항). "
+            + (f"원출원일은 {original_date}입니다." if original_date else "원출원일을 읽지 못했으니 공보나 등록원부에서 확인하십시오.")
+        )
+
     # 공보 (73)/(71): patent-video-skill holders_from_text로 이름만 추출 (주소 줄 제거)
     applicants, holder_kind = holders_from_text(text)
     if not applicants:
@@ -190,12 +200,22 @@ def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20, max_leng
     if not claims:
         warnings.append("청구항을 찾지 못했습니다. '청구항 1' 또는 '【청구항 1】' 머리말이 포함되어 있는지 확인하십시오.")
 
-    return {
+    active = [c for c in claim_items if not is_deleted_claim(c["text"])]
+    independent = [c["number"] for c in active if not is_dependent_claim(c["text"])]
+    number = next((f"{label} {fmt(v)}" for label, v, fmt in (
+        ("등록", register_number, _format_reg_no), ("공개", publication_number, _format_app_no), ("출원", application_number, _format_app_no)) if v), "")
+    conclusion = (
+        (f"'{title}'" if title else "명칭을 찾지 못한 문서") + (f"({number})" if number else "")
+        + (f"에서 청구항 {len(active)}개를 읽었습니다(독립항 {', '.join(map(str, independent)) or '없음'})." if active else "에서 청구항을 찾지 못했습니다.")
+        + (f" 확인할 점이 {len(warnings)}가지 있습니다: {warnings[0]}" if warnings else "")
+    )
+    return lead({
         "title": title,
         "application_number": _format_app_no(application_number) if application_number else "",
         "register_number": _format_reg_no(register_number) if register_number else "",
         "publication_number": _format_app_no(publication_number) if publication_number else "",
         "application_date": _date_field("22", "출원일자", text),
+        **({"original_application_number": _format_app_no(original_number), "original_application_date": original_date} if original_number else {}),
         "registration_date": _date_field("24", "등록일자", text),
         "applicant": applicant,
         "applicants": applicants,
@@ -203,15 +223,13 @@ def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20, max_leng
         "ipc_code": ipc_code,
         "abstract": abstract,
         "claims_count": len(claims),
-        "active_claims_count": sum(not is_deleted_claim(c) for c in claims),
+        "active_claims_count": len(active),
         "claim_numbers": [c["number"] for c in claim_items],
-        "independent_claim_numbers": [
-            c["number"] for c in claim_items if not is_deleted_claim(c["text"]) and not is_dependent_claim(c["text"])
-        ],
+        "independent_claim_numbers": independent,
         "claims": claims,
         "warnings": warnings,
         "parser_mode": "로컬 정규식 파서",
-    }
+    }, conclusion)
 
 
 def _load_samples() -> Dict[str, Any]:

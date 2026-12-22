@@ -677,6 +677,17 @@ def check_patent_rights_status(
     else:
         result["term"] = {"error": "출원일을 확인하지 못해 존속기간을 계산하지 않았습니다."}
 
+    expiry_gap = None
+    anticipated = next((parse(e.get("date", "")) for e in patent.get("events") or [] if e.get("title") == "Anticipated expiration"), None)
+    if anticipated and result["term"].get("expiry_date"):
+        ours = date.fromisoformat(result["term"]["expiry_date"])
+        if abs((anticipated - ours).days) > 1:
+            expiry_gap = (
+                f"Google Patents의 예상 만료일({anticipated.isoformat()})과 계산한 만료일({ours.isoformat()})이 다릅니다. "
+                "분할·변경출원이면 원출원일부터 20년이고(특허법 제52조 제2항), 존속기간이 연장등록됐을 수도 있으니 등록원부에서 만료일을 확인하십시오."
+            )
+            result["expiry_check"] = expiry_gap
+
     if registration_date and fetched_date and registration_date != fetched_date:
         conflict = f"설정등록일 불일치(입력 {registration_date}, 조회 {fetched_date}). 등록원부 대조 후 다시 계산하십시오."
         result["warnings"] = [conflict]
@@ -708,6 +719,8 @@ def check_patent_rights_status(
         parts.append(result["term"]["error"])
     if result["reported_status"] == "미확인" or "conclusion" not in result["annuity"]:
         parts.append("존속 여부는 등록원부로 확인해야 합니다.")
+    if expiry_gap:
+        parts.append(expiry_gap)
     hint = _holder_hint(patent.get("applicants") or [patent.get("applicant") or ""]) if ownership is None else None
     if hint:
         result["ownership_hint"] = hint

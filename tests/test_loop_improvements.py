@@ -645,3 +645,41 @@ def test_old_us_and_wo_numbers(given, digits, kinds):
 
     n = parse_foreign_number(given)
     assert (n.digits, n.kinds) == (digits, kinds)
+
+
+def test_divisional_gazette_reads_original_application():
+    """분할출원 공보: 존속기간은 원출원일부터 센다 (특허법 제52조 제2항)."""
+    from patent_law_mcp.tools.document_parser import parse_raw_patent_text
+
+    text = """(11) 등록번호 10-1234567
+(21) 출원번호 10-2015-0012345(분할)
+(22) 출원일자 2015년01월26일
+(62) 원출원 특허 10-2012-0054321
+원출원일자 2012년05월22일
+(54) 발명의 명칭 선별 장치
+(57) 요 약
+선별 장치에 관한 것이다.
+청구범위
+청구항 1
+센서와 모터를 포함하는 선별 장치.
+청구항 2
+제1항에 있어서, 상기 센서는 카메라인 선별 장치.
+"""
+    r = parse_raw_patent_text(text)
+    assert (r["application_date"], r["original_application_number"], r["original_application_date"]) == ("2015-01-26", "10-2012-0054321", "2012-05-22")
+    assert r["application_number"] == "10-2015-0012345" and any("2012-05-22" in w for w in r["warnings"])
+    assert "청구항 2개" in r["conclusion"] and "독립항 1" in r["conclusion"]
+    plain = parse_raw_patent_text(text.replace("(62) 원출원 특허 10-2012-0054321\n원출원일자 2012년05월22일\n", ""))
+    assert "original_application_number" not in plain and not any("분할" in w for w in plain["warnings"])
+
+
+@pytest.mark.parametrize("anticipated,flagged", [("2030-12-07", False), ("2028-03-02", True)])
+def test_expiry_is_cross_checked_with_google(monkeypatch, anticipated, flagged):
+    from patent_law_mcp.tools import deadlines, kipris_connector
+
+    monkeypatch.setattr(kipris_connector, "fetch_patent_smart", lambda *a, **k: {
+        "found": True, "title": "떡", "applicants": ["대한민국"], "applicant": "대한민국", "application_date": "2010-12-07",
+        "register_number": "10-1099619", "events": [{"date": anticipated, "title": "Anticipated expiration", "type": "legal-status"}],
+    })
+    r = deadlines.check_patent_rights_status("10-1099619", as_of=date(2026, 1, 5))
+    assert ("expiry_check" in r) is flagged and ("원출원일" in r["conclusion"]) is flagged
