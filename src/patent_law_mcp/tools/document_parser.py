@@ -113,6 +113,9 @@ def parse_raw_patent_text(raw_text: Annotated[str, Field(min_length=20, max_leng
 
     지원 형식: 등록/공개특허공보 복사본("(54) 발명의 명칭", "(57) 요 약", "청구항 1"),
     전자출원 명세서("【발명의 명칭】", "【청구항 1】"). 찾지 못한 항목은 빈 값으로 두고 warnings에 기록합니다.
+
+    Args:
+        raw_text: 공보 또는 명세서 원문 (첫 면의 서지사항부터 마지막 청구항까지 그대로 붙여넣기)
     """
     text = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
     warnings: List[str] = []

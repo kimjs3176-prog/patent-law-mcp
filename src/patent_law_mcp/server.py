@@ -11,13 +11,15 @@
 
 import functools
 import inspect
+import re
+from typing import Any, Dict, List, Tuple
 
 import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from patent_law_mcp.legal_sources import check_legal_source_updates
-from patent_law_mcp.policies.policy_manager import get_policy_table
+from patent_law_mcp.policies.policy_manager import get_policy_table, policy_for
 from patent_law_mcp.tools.commercialization import evaluate_patent_commercialization
 from patent_law_mcp.tools.grounding import ground_summary_figures
 from patent_law_mcp.tools.claims_practice import verify_tech_transfer_scope_match
@@ -103,6 +105,45 @@ def _in_thread(fn):
     return runner
 
 
+def _arg_docs(fn) -> Dict[str, str]:
+    """docstring의 'Args:' 절을 {인자 이름: 설명}으로 읽습니다. 이어지는 줄은 앞 설명에 붙입니다."""
+    lines = inspect.cleandoc(fn.__doc__ or "").split("\n")
+    if "Args:" not in lines:
+        return {}
+    names, docs, current = set(inspect.signature(fn).parameters), {}, None
+    for line in lines[lines.index("Args:") + 1:]:
+        if line and not line.startswith(" "):
+            break  # 다음 절
+        m = re.match(r" {4}(\w+):\s*(.*)", line)
+        if m and m.group(1) in names:
+            current = m.group(1)
+            docs[current] = m.group(2).strip()
+        elif current and line.strip():
+            docs[current] += " " + line.strip()
+    return docs
+
+
+# 번호로 고르는 인자: 번호만 있으면 모델이 뜻을 추측하므로 정책 파일의 문구를 설명에 붙인다
+def _numbered_choices() -> Dict[Tuple[str, str], List[str]]:
+    pm = policy_for("national")
+    return {
+        ("plan_national_disposal", "free_ground"): pm.section("disposal_procedure")["free_disposal_grounds"],
+        ("plan_national_disposal", "private_contract_exception"): pm.section("exclusive_licensing")["private_contract_exceptions"],
+    }
+
+
+def _describe_arguments(fn, name: str, properties: Dict[str, Any]) -> None:
+    """FastMCP는 docstring의 인자 설명을 입력 스키마에 넣지 않는다 — 클라이언트가 볼 수 있게 채운다."""
+    choices = _numbered_choices()
+    for arg, text in _arg_docs(fn).items():
+        prop = properties.get(arg)
+        if prop is None or prop.get("description"):
+            continue
+        if options := choices.get((name, arg)):
+            text += ". " + " / ".join(o if re.match(rf"{i}\D", o) else f"{i}. {o}" for i, o in enumerate(options, 1))
+        prop["description"] = text
+
+
 def register(fn, name: str, description: str, annotations: ToolAnnotations = LOCAL) -> None:
     mcp.tool(name=name, description=description, annotations=annotations)(_in_thread(fn))
     # 모르는 인자는 오류로 돌려준다. 기본 동작(조용히 무시)이면 인자 이름을 잘못 쓴 호출이
@@ -112,10 +153,11 @@ def register(fn, name: str, description: str, annotations: ToolAnnotations = LOC
         tool.fn_metadata.arg_model.model_config["extra"] = "forbid"
         tool.fn_metadata.arg_model.model_rebuild(force=True)
         tool.parameters["additionalProperties"] = False
+        _describe_arguments(fn, name, tool.parameters["properties"])
     except (AttributeError, KeyError, TypeError) as e:  # MCP SDK 내부 구조가 바뀌어도 서버는 뜨게 한다
         import logging
 
-        logging.getLogger(__name__).warning("모르는 인자 거부를 적용하지 못했습니다 (%s: %s) — MCP SDK 버전을 확인하십시오", name, e)
+        logging.getLogger(__name__).warning("모르는 인자 거부·인자 설명을 적용하지 못했습니다 (%s: %s) — MCP SDK 버전을 확인하십시오", name, e)
 
 
 # 1. 국가직무발명특허권 업무 (지식재산처 규정·시행규칙·고시 기준, 핵심)

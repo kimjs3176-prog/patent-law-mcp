@@ -281,3 +281,18 @@ def test_dispute_filing_deadline(monkeypatch):
     assert "filing_deadline" not in nd.guide_national_dispute("trial", True)
     with pytest.raises(ValueError, match="trial_lost"):
         nd.guide_national_dispute("litigation", decision_served_date=date(2026, 12, 1))
+
+
+# ---------------------------------------------------------------- 도구 인자 설명
+def test_every_tool_argument_is_described():
+    """docstring의 Args 설명이 클라이언트가 보는 입력 스키마에 들어간다."""
+    import asyncio
+
+    from patent_law_mcp.server import mcp
+
+    tools = {t.name: t.inputSchema["properties"] for t in asyncio.run(mcp.list_tools())}
+    missing = [f"{name}.{arg}" for name, props in tools.items() for arg, spec in props.items() if not spec.get("description")]
+    assert missing == []
+    disposal = tools["plan_national_disposal"]
+    assert "4. 그 밖에 지식재산처장이" in disposal["free_ground"]["description"]
+    assert "7. 2회 이상 유찰" in disposal["private_contract_exception"]["description"]
