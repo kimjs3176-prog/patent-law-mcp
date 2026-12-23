@@ -6,7 +6,7 @@
       "repo": "kimjs3176-prog/patent-summary-wizard",
       "branch": "main",
       "synced_commit": "d5951cc760bfe0fce124ac8deb17015a324d35a5",
-      "synced_at": "2026-12-22",
+      "synced_at": "2026-12-23",
       "files": [
         {
           "path": "supabase/functions/summarize-patent/summaryGrounding.ts",
@@ -139,8 +139,8 @@
       "name": "patent-video-skill",
       "repo": "kimjs3176-prog/patent-video-skill",
       "branch": "main",
-      "synced_commit": "3614f5494e62b69506513a5a384d7dbbed23727e",
-      "synced_at": "2026-12-22",
+      "synced_commit": "24047d5fae45fe3335b0bb1967798597061683ca",
+      "synced_at": "2026-12-23",
       "files": [
         {
           "path": "toolkit/scripts/kipris.py",
@@ -149,7 +149,7 @@
             "src/patent_law_mcp/upstream/gazette_holders.py",
             "src/patent_law_mcp/tools/kipris_connector.py"
           ],
-          "sha256": "672813c98494a55ff288c134ef8835c7153247ccc158791292d9c75cbc1ff1d5"
+          "sha256": "dafd2ac02db7b8af8ee56a174a5dcdd082b37dde575f68e57256f1be6ca4da4d"
         }
       ],
       "watch": [

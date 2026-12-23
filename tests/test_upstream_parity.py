@@ -2,7 +2,7 @@
 
 - patent-summary-wizard/src/test/summaryGrounding.test.ts
 - patent-summary-wizard/src/test/trlConsistency.test.ts, trlStage.test.ts, trlReasonStage.test.ts
-- patent-video-skill/toolkit/scripts/kipris.py api_check·holders_from_text (업스트림 테스트 없음, 원본 규칙대로 작성)
+- patent-video-skill/toolkit/scripts/kipris.py api_check·holders_from_text·find (toolkit/tests/test_robust.py)
 업스트림 테스트가 바뀌면 이 파일도 같이 고쳐 Python 포팅이 같은 결과를 내는지 확인합니다.
 """
 
@@ -212,6 +212,31 @@ def test_gazette_holders_keep_corp_prefix_and_one_word_names():
     txt = "(73) 특허권자\n(주)한국바이오\n서울특별시 강남구 테헤란로 1\n경기도\n대구광역시\n(72) 발명자\n홍길동"
     assert holders_from_text(txt) == (["(주)한국바이오", "경기도", "대구광역시"], "73")
     assert holders_from_text("(73) 특허권자\n(주)한국바이오 서울특별시 강남구 테헤란로 1\n(72) 발명자")[0] == ["(주)한국바이오"]
+
+
+@pytest.mark.parametrize("text,names", [
+    # 업스트림 test_robust.py test_holders_without_address_parts
+    ("(71) 출원인\n대한민국(관리부서:농촌진흥청)\n경기 수원시 권선구 서둔동 250번지\n주식회사 지원하이텍\n서울특별시 구로구 구로동 170-5 우림이비지센터\n3층 310\n(72)",
+     ["대한민국(관리부서:농촌진흥청)", "주식회사 지원하이텍"]),
+    ("(73) 특허권자\n대한민국(관리부서:농촌진흥청)\n경기 수원시 권선구 서둔동 250번지\n홍길동\n경기 수원시 권선구 구운동 엘지아파\n트 111동 803호\n(72)",
+     ["대한민국(관리부서:농촌진흥청)", "홍길동"]),
+    ("(73) 특허권자\n홍길동\n대전시 유성구 계룡로 55 102동 1804호(봉명동,유\n성자이)\n대한민국(농촌진흥청장)\n전라북도 전주시 덕진구 농생명로 300 (중동)\n(72)",
+     ["홍길동", "대한민국(농촌진흥청장)"]),
+    ("(73) 특허권자\n가나다 주식회사\n경기도 안양시 동안구 엘에스로116번길 118, 401\n호 402호 403호 407호(호계동,\n안양2차센터)\n홍길동\n"
+     "부산광역시 사하구 낙조2길 100, 101동 1406\n호 (다대동, 아파트)\n제주대학교 산학협력단\n제주특별자치도 제주시 제주대학로 102 (\n아라일동, 제주대학교)\n(72)",
+     ["가나다 주식회사", "홍길동", "제주대학교 산학협력단"]),
+    ("(73) 특허권자\n대한민국 김연구\n(72)", ["대한민국", "김연구"]),
+    ("(73) 특허권자\n대한민국 박발명\n(72)", ["대한민국", "박발명"]),
+    ("(73) 특허권자\n홍길동\n대한민국 경기도 수원시 권선구 1\n(72)", ["홍길동", "대한민국"]),
+    ("(73) 특허권자\n대한민국 농촌진흥청장\n(72)", ["대한민국 농촌진흥청장"]),
+])
+def test_gazette_holders_wrapped_addresses(text, names):
+    assert holders_from_text(text)[0] == names
+
+
+def test_gazette_with_many_holders_is_read_to_the_end():
+    body = "".join(f"가나다{c} 주식회사\n경기도 안양시 동안구 엘에스로116번길 118, 401호 (호계동, 안양센터)\n" for c in "라마바사아자차카타파")
+    assert len(holders_from_text(f"(73) 특허권자\n{body}(72) 발명자\n홍길동")[0]) == 10
 
 
 def test_gazette_holders_foreign_address_institute_and_digit_names():
