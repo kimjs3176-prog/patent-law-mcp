@@ -84,7 +84,9 @@ def parse_kr_patent_number(identifier: str, number_type: NumberType = "auto") ->
         if len(digits) in (7, 9):
             number_type = "registration"
         elif len(digits) == 13:
-            number_type = "application"
+            # KIPRIS 등록번호 표기(1008932070000)는 연도 자리가 연도가 아니다 (patent-video-skill other_number)
+            as_register = digits.startswith("10") and digits.endswith("0000") and not 1948 <= int(digits[2:6]) <= 2100
+            number_type = "registration" if as_register else "application"
         else:
             raise ValueError(f"'{identifier}'은(는) 인식할 수 없는 번호 형식입니다. 예: 10-2010-0062402(출원), 10-1070281(등록)")
 
@@ -335,6 +337,37 @@ def fetch_from_kipris_api(application_digits: str, service_key: str) -> Tuple[Op
     return data, "KIPRIS에서 출원번호 일치 확인"
 
 
+def find_application_number(num: KrPatentNumber, service_key: str) -> Tuple[str, str]:
+    """등록·공개번호로 KIPRIS에서 출원번호를 찾습니다. 반환: (출원번호 13자리 또는 "", 설명). 호출 한도를 1건 씁니다.
+
+    포팅 원본: patent-video-skill/toolkit/scripts/kipris.py (find). 번호가 정확히 같은 항목만 받습니다.
+    """
+    field = "registerNumber" if num.kind == "registration" else "openNumber"
+    try:
+        resp = _http_get(
+            KIPRIS_API_BASE.rsplit("/", 1)[0] + "/getAdvancedSearch",
+            params={field: num.digits + ("0000" if num.kind == "registration" else ""), "ServiceKey": service_key},
+            timeout=settings.request_timeout_seconds,
+        )
+        if resp.status_code != 200:
+            return "", f"{num.label}로 출원번호 찾기 실패 (HTTP {resp.status_code})"
+        root = ET.fromstring(resp.content)
+        kipris_api_check(root)
+    except httpx.HTTPError as e:
+        return "", f"{num.label}로 출원번호 찾기 실패 (접속 오류 {type(e).__name__})"
+    except ET.ParseError:
+        return "", f"{num.label} 검색 응답을 XML로 해석하지 못했습니다."
+    except KiprisKeyError as e:
+        return "", f"KIPRIS 인증키·호출 한도 오류: {mask_key(str(e), service_key)} ({key_error_help()})"
+    except LookupError as e:
+        return "", f"KIPRIS: {mask_key(str(e), service_key)}"
+    for item in root.iter("item"):
+        app = _digits(_text(item, "applicationNumber"))
+        if len(app) == 13 and _digits(_text(item, field)).startswith(num.digits):
+            return app, f"{num.label}로 출원번호 {_format_app(app)} 확인"
+    return "", f"KIPRIS에 {num.label} {num.display}와 일치하는 특허가 없습니다."
+
+
 # ---------------------------------------------------------------- 통합 조회
 def history_facts(events: List[Dict[str, str]]) -> Dict[str, Any]:
     """Google Patents 이력에서 같은 출원의 등록·공개번호, 등록 이력일, 권리 이전 기록을 뽑습니다 (비공식 자료)."""
@@ -407,11 +440,16 @@ def fetch_patent_smart(
         data, msg = fetch_from_google_patents(num)
         attempts.append({"source": "Google Patents", "result": msg})
         app_digits = data["_check"]["application"] if data else ""
-        if data and key and app_digits:
+        found_by = "Google Patents"
+        if key and not app_digits:  # Google 접속이 막혀도(429·503) 공식 경로로 이어 간다
+            app_digits, fmsg = find_application_number(num, key)
+            attempts.append({"source": "KIPRIS Plus", "result": fmsg})
+            found_by = "KIPRIS 번호 검색"
+        if key and app_digits:
             official, kmsg = fetch_from_kipris_api(app_digits, key)
             attempts.append({"source": "KIPRIS Plus", "result": kmsg})
             if official:
-                official["source"] = "KIPRIS Plus 공식 Open API (출원번호는 Google Patents에서 확인)"
+                official["source"] = f"KIPRIS Plus 공식 Open API (출원번호는 {found_by}에서 확인)"
                 data = official
 
     requested = {"identifier": patent_identifier, "interpreted_as": num.label, "number": num.display}
